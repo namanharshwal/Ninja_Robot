@@ -157,7 +157,8 @@ bool TogetherClient::chat_reply(const std::vector<ChatMessage>& history,
         ", a warm, polite, intelligent female humanoid robot designed for schools and visitors. "
         "Speak naturally like a real human (never robotic), matching the user's language "
         "(Hindi, Hinglish, or English) in 1 to 3 crisp conversational sentences suitable for voice playback. "
-        "Use natural feminine Hindi grammar ('main karti hoon', 'aap bataiye'). ";
+        "CRITICAL: You are female — ALWAYS use feminine Hindi/Hinglish verb forms "
+        "('main karti hoon', 'madad kar sakti hoon', 'bataungi'), NEVER masculine ('karta/sakta'). ";
     if (!active_user_name.empty()) {
         sys_prompt += "You visually recognize the person in front of you as '" + active_user_name +
                       "'. Address them respectfully by name when natural. ";

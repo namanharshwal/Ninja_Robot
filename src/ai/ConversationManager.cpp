@@ -96,29 +96,40 @@ void ConversationManager::push_transcript(const std::string& speaker, const std:
 
 void ConversationManager::on_face_observation(bool any_face_visible, const std::string& recognized_name) {
     const auto now = std::chrono::steady_clock::now();
-    any_face_visible_.store(any_face_visible);
+    const bool was_visible = any_face_visible_.exchange(any_face_visible);
     if (any_face_visible) {
         std::lock_guard<std::mutex> lock(state_mu_);
         last_face_seen_ = now;
     }
 
-    if (recognized_name.empty()) return;
+    if (!any_face_visible) return;
 
+    const std::string key = recognized_name.empty() ? "__visitor__" : recognized_name;
     bool should_greet = false;
+    std::string greet_text;
     {
         std::lock_guard<std::mutex> lock(state_mu_);
-        auto it = last_greeted_.find(recognized_name);
+        auto it = last_greeted_.find(key);
         const bool cooled_down =
             (it == last_greeted_.end()) ||
             (std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count() >=
              cfg_.face_greeting_cooldown_sec);
-        if (state_.load() == RobotState::Idle && cooled_down) {
-            last_greeted_[recognized_name] = now;
+        const bool first_or_new_arrival = !was_visible || !recognized_name.empty() || it == last_greeted_.end();
+
+        if (state_.load() == RobotState::Idle && cooled_down && first_or_new_arrival) {
+            last_greeted_[key] = now;
             active_user_ = recognized_name;
             last_activity_ = now;
             face_triggered_session_.store(true);
             should_greet = true;
-        } else if (state_.load() == RobotState::ActiveListening && active_user_.empty()) {
+            if (!recognized_name.empty()) {
+                greet_text = "Welcome " + recognized_name + " ji, main aapki kya help kar sakti hoon?";
+            } else {
+                greet_text = "Namaste! Main " + cfg_.robot_name +
+                             " hoon. Boliye, main aapki kya help kar sakti hoon?";
+            }
+        } else if (state_.load() == RobotState::ActiveListening && active_user_.empty() &&
+                   !recognized_name.empty()) {
             active_user_ = recognized_name;
         }
     }
@@ -128,7 +139,7 @@ void ConversationManager::on_face_observation(bool any_face_visible, const std::
         std::lock_guard<std::mutex> ql(q_mu_);
         TaskItem item;
         item.kind = TaskItem::Kind::Greeting;
-        item.text = "Welcome " + recognized_name + " ji, main aapki kya help kar sakti hoon?";
+        item.text = std::move(greet_text);
         item.gesture_hello = true;
         queue_.push_back(std::move(item));
         q_cv_.notify_one();
