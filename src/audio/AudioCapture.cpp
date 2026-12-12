@@ -43,7 +43,7 @@ std::string AudioCapture::detect_capture_device() const {
             fallback_usb = "plughw:" + std::to_string(card_idx) + ",0";
         }
     }
-    return fallback_usb.empty() ? "default" : fallback_usb;
+    return fallback_usb;
 }
 
 bool AudioCapture::start() {
@@ -114,16 +114,18 @@ void AudioCapture::capture_loop() {
     const int max_chunks = std::max(50, cfg_.max_utterance_ms / 20);
 
     snd_pcm_t* pcm = nullptr;
+    bool logged_missing_mic = false;
     auto open_pcm = [&]() -> bool {
         resolved_device_ = detect_capture_device();
-        if (snd_pcm_open(&pcm, resolved_device_.c_str(), SND_PCM_STREAM_CAPTURE, 0) < 0) {
-            if (resolved_device_ != "default") {
-                if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_CAPTURE, 0) < 0) {
-                    return false;
-                }
-            } else {
-                return false;
+        if (resolved_device_.empty()) {
+            if (!logged_missing_mic) {
+                std::cerr << "[AudioCapture] Waiting for USB microphone...\n";
+                logged_missing_mic = true;
             }
+            return false;
+        }
+        if (snd_pcm_open(&pcm, resolved_device_.c_str(), SND_PCM_STREAM_CAPTURE, 0) < 0) {
+            return false;
         }
         if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
                                1, static_cast<unsigned int>(rate), 1, 100000) < 0) {
@@ -131,6 +133,7 @@ void AudioCapture::capture_loop() {
             pcm = nullptr;
             return false;
         }
+        logged_missing_mic = false;
         std::cout << "[AudioCapture] ALSA mic active on " << resolved_device_
                   << " (" << rate << " Hz mono)\n";
         return true;

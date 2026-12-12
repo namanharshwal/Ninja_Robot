@@ -151,6 +151,16 @@ int main(int argc, char* argv[]) {
     std::mutex ui_mu;
     cv::Mat ui_annotated;
     TelemetrySnapshot ui_snap;
+    ui_snap.robot_name = cfg.robot_name;
+    ui_snap.state = robot_state_to_string(convo.state());
+    ui_snap.auto_track = neck.is_auto_track();
+    ui_snap.pca_hw = pca.is_hardware_active();
+    ui_snap.l298n_hw = base.is_hardware_active();
+    ui_snap.hcsr04_hw = ultrasonic.is_hardware_active();
+    ui_snap.hc05_hw = bt.is_connected();
+    ui_snap.camera_open = camera.is_camera_open();
+    ui_snap.enrolled_faces = face_engine.list_enrolled_names();
+    server.update_telemetry(ui_snap);
     double gaze_x = 0.0, gaze_y = 0.0;
     bool gaze_vis = false;
     std::string last_gesture_label = "none";

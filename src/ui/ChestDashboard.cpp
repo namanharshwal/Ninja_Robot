@@ -112,6 +112,7 @@ void ChestDashboard::build_ui() {
     auto_track_cb_ = new QCheckBox("Auto Face Tracking (PCA9685 Neck)");
     auto_track_cb_->setChecked(true);
     connect(auto_track_cb_, &QCheckBox::toggled, this, [this](bool on) {
+        if (updating_sliders_) return;
         emit_cmd("track", on ? 1.0 : 0.0);
     });
 
