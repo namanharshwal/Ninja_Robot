@@ -161,13 +161,45 @@ int main(int argc, char* argv[]) {
         uint64_t last_seq = 0;
         int frame_idx = 0;
         auto last_bt_tel = std::chrono::steady_clock::now();
+        auto last_idle_tel = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+
+        auto build_snapshot = [&]() {
+            TelemetrySnapshot snap;
+            snap.robot_name = cfg.robot_name;
+            snap.state = robot_state_to_string(convo.state());
+            snap.active_user = convo.active_user();
+            snap.hand_gesture = last_gesture_label;
+            snap.pan_deg = neck.pan_deg();
+            snap.tilt_deg = neck.tilt_deg();
+            snap.auto_track = neck.is_auto_track();
+            snap.distance_cm = ultrasonic.distance_cm();
+            snap.obstacle = ultrasonic.obstacle_detected();
+            snap.left_speed = base.left_speed();
+            snap.right_speed = base.right_speed();
+            snap.motion_state = base.motion_state();
+            snap.pca_hw = pca.is_hardware_active();
+            snap.l298n_hw = base.is_hardware_active();
+            snap.hcsr04_hw = ultrasonic.is_hardware_active();
+            snap.hc05_hw = bt.is_connected();
+            snap.camera_open = camera.is_camera_open();
+            snap.enrolled_faces = face_engine.list_enrolled_names();
+            return snap;
+        };
 
         while (vision_running.load() && !g_quit_requested.load()) {
             try {
             cv::Mat frame;
             uint64_t seq = 0;
             if (!camera.get_latest_frame(frame, seq) || seq == last_seq) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                const auto now_idle = std::chrono::steady_clock::now();
+                if (std::chrono::duration_cast<std::chrono::milliseconds>(now_idle - last_idle_tel).count() >= 150) {
+                    last_idle_tel = now_idle;
+                    TelemetrySnapshot snap = build_snapshot();
+                    server.update_telemetry(snap);
+                    std::lock_guard<std::mutex> lock(ui_mu);
+                    ui_snap = snap;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
                 continue;
             }
             last_seq = seq;
@@ -215,25 +247,7 @@ int main(int argc, char* argv[]) {
             // Crosshair at frame center
             cv::drawMarker(vis, cv::Point(vis.cols / 2, vis.rows / 2), cv::Scalar(90, 90, 90), cv::MARKER_CROSS, 16, 1);
 
-            TelemetrySnapshot snap;
-            snap.robot_name = cfg.robot_name;
-            snap.state = robot_state_to_string(convo.state());
-            snap.active_user = convo.active_user();
-            snap.hand_gesture = last_gesture_label;
-            snap.pan_deg = neck.pan_deg();
-            snap.tilt_deg = neck.tilt_deg();
-            snap.auto_track = neck.is_auto_track();
-            snap.distance_cm = ultrasonic.distance_cm();
-            snap.obstacle = ultrasonic.obstacle_detected();
-            snap.left_speed = base.left_speed();
-            snap.right_speed = base.right_speed();
-            snap.motion_state = base.motion_state();
-            snap.pca_hw = pca.is_hardware_active();
-            snap.l298n_hw = base.is_hardware_active();
-            snap.hcsr04_hw = ultrasonic.is_hardware_active();
-            snap.hc05_hw = bt.is_connected();
-            snap.camera_open = camera.is_camera_open();
-            snap.enrolled_faces = face_engine.list_enrolled_names();
+            TelemetrySnapshot snap = build_snapshot();
 
             server.update_telemetry(snap);
             if (frame_idx % 2 == 0) {

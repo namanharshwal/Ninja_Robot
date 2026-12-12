@@ -115,6 +115,7 @@ void AudioCapture::capture_loop() {
 
     snd_pcm_t* pcm = nullptr;
     auto open_pcm = [&]() -> bool {
+        resolved_device_ = detect_capture_device();
         if (snd_pcm_open(&pcm, resolved_device_.c_str(), SND_PCM_STREAM_CAPTURE, 0) < 0) {
             if (resolved_device_ != "default") {
                 if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_CAPTURE, 0) < 0) {

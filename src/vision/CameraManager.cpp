@@ -2,8 +2,22 @@
 
 #include <chrono>
 #include <iostream>
+#include <sys/stat.h>
 
 namespace ninja_robot {
+
+namespace {
+int find_available_video_index(int preferred) {
+    struct stat st{};
+    std::string pref_dev = "/dev/video" + std::to_string(preferred);
+    if (::stat(pref_dev.c_str(), &st) == 0) return preferred;
+    for (int idx = 0; idx <= 8; ++idx) {
+        std::string dev = "/dev/video" + std::to_string(idx);
+        if (::stat(dev.c_str(), &st) == 0) return idx;
+    }
+    return -1;
+}
+}  // namespace
 
 CameraManager::CameraManager(const RobotConfig& cfg) : cfg_(cfg) {}
 
@@ -38,13 +52,25 @@ bool CameraManager::get_latest_frame(cv::Mat& out_bgr, uint64_t& out_seq) const 
 }
 
 void CameraManager::capture_loop() {
+    bool logged_missing = false;
     while (running_.load()) {
         if (!cap_.isOpened()) {
-            cap_.open(cfg_.camera_index, cv::CAP_V4L2);
+            const int vid_idx = find_available_video_index(cfg_.camera_index);
+            if (vid_idx < 0) {
+                camera_open_.store(false);
+                if (!logged_missing) {
+                    std::cerr << "[Camera] Waiting for USB camera (/dev/video0..8)...\n";
+                    logged_missing = true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(800));
+                continue;
+            }
+            cap_.open(vid_idx, cv::CAP_V4L2);
             if (!cap_.isOpened()) {
-                cap_.open(cfg_.camera_index);
+                cap_.open(vid_idx);
             }
             if (cap_.isOpened()) {
+                logged_missing = false;
                 if (cfg_.camera_width <= 640 && cfg_.camera_height <= 480) {
                     cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('Y', 'U', 'Y', 'V'));
                 } else {
@@ -55,7 +81,7 @@ void CameraManager::capture_loop() {
                 cap_.set(cv::CAP_PROP_FPS, cfg_.camera_fps);
                 cap_.set(cv::CAP_PROP_BUFFERSIZE, 1);
                 camera_open_.store(true);
-                std::cout << "[Camera] Opened index " << cfg_.camera_index << " ("
+                std::cout << "[Camera] Opened /dev/video" << vid_idx << " ("
                           << cap_.get(cv::CAP_PROP_FRAME_WIDTH) << "x"
                           << cap_.get(cv::CAP_PROP_FRAME_HEIGHT) << ")\n";
             } else {
