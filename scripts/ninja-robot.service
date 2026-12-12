@@ -1,0 +1,17 @@
+[Unit]
+Description=Ninja Robot C++ Humanoid Runtime
+After=network-online.target sound.target graphical-session.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=roboroid
+WorkingDirectory=/home/roboroid/Ninja_Robot
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=WAYLAND_DISPLAY=wayland-0
+ExecStart=/home/roboroid/Ninja_Robot/build/ninja_robot --root /home/roboroid/Ninja_Robot
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

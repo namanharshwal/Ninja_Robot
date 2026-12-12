@@ -1,0 +1,35 @@
+# Secrets & environment
+.env
+*.key
+*.pem
+
+# Build artifacts
+build/
+cmake-build-*/
+*.o
+*.a
+*.so
+ninja_robot
+ninja_robot_calib
+
+# Downloaded / generated runtime data
+models/*.onnx
+data/faces/faces.json
+data/faces/*.jpg
+data/faces/*.png
+data/tts_cache/*.mp3
+*.log
+
+# Android build artifacts
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+android-app/.idea/
+*.apk
+*.aab
+*.iml
+
+# IDE / OS
+.vscode/
+.DS_Store

@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#0B1018">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="14dp">
+
+        <TextView
+            android:id="@+id/tvStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Select HC-05 Bluetooth or Wi-Fi"
+            android:textColor="#00D4FF"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvTelemetry"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="Telemetry: Waiting..."
+            android:textColor="#B8C7D9"
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnConnectBt"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="BT (HC-05)" />
+
+            <EditText
+                android:id="@+id/etPiIp"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="6dp"
+                android:layout_weight="1.2"
+                android:hint="Pi IP (192.168.1.x)"
+                android:textColor="#FFFFFF"
+                android:textColorHint="#7A8B9E" />
+
+            <Button
+                android:id="@+id/btnUseWifi"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="0.8"
+                android:text="Wi-Fi" />
+        </LinearLayout>
+
+        <com.ninjarobot.controller.JoystickView
+            android:id="@+id/joystickView"
+            android:layout_width="250dp"
+            android:layout_height="250dp"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="12dp" />
+
+        <Button
+            android:id="@+id/btnEmergencyStop"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="10dp"
+            android:backgroundTint="#D32F2F"
+            android:text="EMERGENCY STOP"
+            android:textColor="#FFFFFF"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Arm Gestures"
+            android:textColor="#EAF0F6"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <Button android:id="@+id/btnHello" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Hello" />
+            <Button android:id="@+id/btnNamaste" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Namaste" />
+            <Button android:id="@+id/btnWow" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Wow" />
+            <Button android:id="@+id/btnNeutral" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Reset" />
+        </LinearLayout>
+
+        <Switch
+            android:id="@+id/swAutoTrack"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:checked="true"
+            android:text="Auto Face Tracking (Neck Servos)"
+            android:textColor="#EAF0F6" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <Button android:id="@+id/btnNeckLeft" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="◀" />
+            <Button android:id="@+id/btnNeckUp" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="▲" />
+            <Button android:id="@+id/btnNeckCenter" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="●" />
+            <Button android:id="@+id/btnNeckDown" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="▼" />
+            <Button android:id="@+id/btnNeckRight" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="▶" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="horizontal">
+            <Button android:id="@+id/btnWake" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Wake AI" />
+            <Button android:id="@+id/btnSleep" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Sleep AI" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+            <EditText
+                android:id="@+id/etSpeak"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="Make robot speak..."
+                android:textColor="#FFFFFF"
+                android:textColorHint="#7A8B9E" />
+            <Button
+                android:id="@+id/btnSpeak"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Speak" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+            <EditText
+                android:id="@+id/etEnrollName"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="Enroll Face Name (Wi-Fi)"
+                android:textColor="#FFFFFF"
+                android:textColorHint="#7A8B9E" />
+            <Button
+                android:id="@+id/btnEnroll"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Enroll" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

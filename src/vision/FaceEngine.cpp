@@ -1,0 +1,261 @@
+#include "ninja_robot/vision/FaceEngine.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <nlohmann/json.hpp>
+
+namespace fs = std::filesystem;
+
+namespace ninja_robot {
+
+FaceEngine::FaceEngine(const RobotConfig& cfg) : cfg_(cfg) {}
+
+bool FaceEngine::init() {
+    try {
+        if (!fs::exists(cfg_.yunet_model)) {
+            std::cerr << "[FaceEngine] Missing YuNet model: " << cfg_.yunet_model << "\n";
+            return false;
+        }
+        detector_ = cv::FaceDetectorYN::create(
+            cfg_.yunet_model, "",
+            cv::Size(cfg_.camera_width, cfg_.camera_height),
+            cfg_.face_score_threshold, 0.3f, 100);
+        last_input_size_ = cv::Size(cfg_.camera_width, cfg_.camera_height);
+
+        if (fs::exists(cfg_.sface_model)) {
+            recognizer_ = cv::FaceRecognizerSF::create(cfg_.sface_model, "");
+        } else {
+            std::cerr << "[FaceEngine] Warning: SFace model missing (" << cfg_.sface_model
+                      << "); recognition disabled\n";
+        }
+
+        load_database();
+        ready_ = (detector_ != nullptr);
+        std::cout << "[FaceEngine] Initialized YuNet"
+                  << (recognizer_ ? " + SFace" : "")
+                  << " (enrolled faces: " << db_.size() << ")\n";
+        return ready_;
+    } catch (const cv::Exception& ex) {
+        std::cerr << "[FaceEngine] OpenCV init error: " << ex.what() << "\n";
+        return false;
+    }
+}
+
+FaceAnalysisResult FaceEngine::analyze(const cv::Mat& frame_bgr, bool run_recognition) {
+    FaceAnalysisResult res;
+    if (!ready_ || frame_bgr.empty() || !detector_) return res;
+
+    if (frame_bgr.size() != last_input_size_) {
+        detector_->setInputSize(frame_bgr.size());
+        last_input_size_ = frame_bgr.size();
+    }
+
+    cv::Mat faces_mat;
+    detector_->detect(frame_bgr, faces_mat);
+    if (faces_mat.empty() || faces_mat.rows == 0) {
+        return res;
+    }
+
+    res.has_human = true;
+    int best_area = -1;
+
+    for (int i = 0; i < faces_mat.rows; ++i) {
+        FaceMatch fm;
+        int x = static_cast<int>(faces_mat.at<float>(i, 0));
+        int y = static_cast<int>(faces_mat.at<float>(i, 1));
+        int w = static_cast<int>(faces_mat.at<float>(i, 2));
+        int h = static_cast<int>(faces_mat.at<float>(i, 3));
+        fm.bbox = cv::Rect(x, y, w, h) & cv::Rect(0, 0, frame_bgr.cols, frame_bgr.rows);
+        fm.det_score = faces_mat.at<float>(i, 14);
+        for (int k = 0; k < 5; ++k) {
+            fm.keypoints.emplace_back(faces_mat.at<float>(i, 4 + 2 * k),
+                                      faces_mat.at<float>(i, 5 + 2 * k));
+        }
+
+        if (fm.bbox.area() > best_area) {
+            best_area = fm.bbox.area();
+            res.primary_index = i;
+        }
+        res.faces.push_back(std::move(fm));
+    }
+
+    if (res.primary_index >= 0) {
+        auto& primary = res.faces[static_cast<size_t>(res.primary_index)];
+        const double cx = primary.bbox.x + primary.bbox.width * 0.5;
+        const double cy = primary.bbox.y + primary.bbox.height * 0.5;
+        res.norm_err_x = (cx - frame_bgr.cols * 0.5) / (frame_bgr.cols * 0.5);
+        res.norm_err_y = (cy - frame_bgr.rows * 0.5) / (frame_bgr.rows * 0.5);
+
+        if (run_recognition && recognizer_) {
+            cv::Mat aligned;
+            recognizer_->alignCrop(frame_bgr, faces_mat.row(res.primary_index), aligned);
+            cv::Mat feat;
+            recognizer_->feature(aligned, feat);
+            auto [matched_name, sim] = match_embedding(feat);
+            if (!matched_name.empty()) {
+                primary.name = matched_name;
+                primary.similarity = sim;
+                res.recognized_name = matched_name;
+            }
+        }
+    }
+
+    return res;
+}
+
+bool FaceEngine::enroll_face(const std::string& name, const cv::Mat& frame_bgr, std::string& out_error) {
+    if (!ready_ || !detector_ || !recognizer_) {
+        out_error = "Face recognition engine not initialized";
+        return false;
+    }
+    if (name.empty()) {
+        out_error = "Name cannot be empty";
+        return false;
+    }
+    if (frame_bgr.empty()) {
+        out_error = "No camera frame available";
+        return false;
+    }
+
+    if (frame_bgr.size() != last_input_size_) {
+        detector_->setInputSize(frame_bgr.size());
+        last_input_size_ = frame_bgr.size();
+    }
+
+    cv::Mat faces_mat;
+    detector_->detect(frame_bgr, faces_mat);
+    if (faces_mat.empty() || faces_mat.rows == 0) {
+        out_error = "No face detected in frame; look directly at the camera";
+        return false;
+    }
+
+    int best_row = 0;
+    float best_area = 0.0f;
+    for (int i = 0; i < faces_mat.rows; ++i) {
+        float area = faces_mat.at<float>(i, 2) * faces_mat.at<float>(i, 3);
+        if (area > best_area) {
+            best_area = area;
+            best_row = i;
+        }
+    }
+
+    cv::Mat aligned;
+    recognizer_->alignCrop(frame_bgr, faces_mat.row(best_row), aligned);
+    cv::Mat feat;
+    recognizer_->feature(aligned, feat);
+    cv::Mat feat_flat = feat.reshape(1, 1);
+
+    EnrolledFace entry;
+    entry.name = name;
+    entry.embedding.assign(feat_flat.ptr<float>(), feat_flat.ptr<float>() + feat_flat.cols);
+
+    {
+        std::lock_guard<std::mutex> lock(db_mu_);
+        db_.push_back(std::move(entry));
+        if (!save_database()) {
+            out_error = "Failed writing faces database";
+            return false;
+        }
+    }
+
+    // Save thumbnail preview
+    fs::path dir = fs::path(cfg_.faces_db_path).parent_path();
+    fs::create_directories(dir);
+    cv::imwrite((dir / (name + ".jpg")).string(), aligned);
+    std::cout << "[FaceEngine] Enrolled face for '" << name << "'\n";
+    return true;
+}
+
+bool FaceEngine::delete_face(const std::string& name) {
+    std::lock_guard<std::mutex> lock(db_mu_);
+    auto old_sz = db_.size();
+    db_.erase(std::remove_if(db_.begin(), db_.end(),
+                             [&](const EnrolledFace& e) { return e.name == name; }),
+              db_.end());
+    if (db_.size() != old_sz) {
+        save_database();
+        return true;
+    }
+    return false;
+}
+
+std::vector<std::string> FaceEngine::list_enrolled_names() const {
+    std::lock_guard<std::mutex> lock(db_mu_);
+    std::vector<std::string> names;
+    for (const auto& e : db_) {
+        if (std::find(names.begin(), names.end(), e.name) == names.end()) {
+            names.push_back(e.name);
+        }
+    }
+    return names;
+}
+
+std::pair<std::string, float> FaceEngine::match_embedding(const cv::Mat& feat) const {
+    std::lock_guard<std::mutex> lock(db_mu_);
+    if (db_.empty() || !recognizer_) return {"", 0.0f};
+
+    std::string best_name;
+    double best_score = -1.0;
+
+    for (const auto& e : db_) {
+        cv::Mat db_feat(1, static_cast<int>(e.embedding.size()), CV_32F,
+                        const_cast<float*>(e.embedding.data()));
+        const double score = recognizer_->match(feat, db_feat, cv::FaceRecognizerSF::DisType::FR_COSINE);
+        if (score > best_score) {
+            best_score = score;
+            best_name = e.name;
+        }
+    }
+
+    if (best_score >= cfg_.sface_cosine_threshold) {
+        return {best_name, static_cast<float>(best_score)};
+    }
+    return {"", static_cast<float>(best_score)};
+}
+
+bool FaceEngine::load_database() {
+    std::lock_guard<std::mutex> lock(db_mu_);
+    db_.clear();
+    if (!fs::exists(cfg_.faces_db_path)) return true;
+
+    try {
+        std::ifstream in(cfg_.faces_db_path);
+        nlohmann::json j;
+        in >> j;
+        if (j.contains("faces") && j["faces"].is_array()) {
+            for (const auto& item : j["faces"]) {
+                EnrolledFace ef;
+                ef.name = item.value("name", "");
+                ef.embedding = item.value("embedding", std::vector<float>{});
+                if (!ef.name.empty() && !ef.embedding.empty()) {
+                    db_.push_back(std::move(ef));
+                }
+            }
+        }
+        return true;
+    } catch (const std::exception& ex) {
+        std::cerr << "[FaceEngine] Failed loading DB: " << ex.what() << "\n";
+        return false;
+    }
+}
+
+bool FaceEngine::save_database() const {
+    try {
+        fs::create_directories(fs::path(cfg_.faces_db_path).parent_path());
+        nlohmann::json j;
+        j["faces"] = nlohmann::json::array();
+        for (const auto& ef : db_) {
+            j["faces"].push_back({{"name", ef.name}, {"embedding", ef.embedding}});
+        }
+        std::ofstream out(cfg_.faces_db_path);
+        out << j.dump(2);
+        return true;
+    } catch (const std::exception& ex) {
+        std::cerr << "[FaceEngine] Failed saving DB: " << ex.what() << "\n";
+        return false;
+    }
+}
+
+}  // namespace ninja_robot

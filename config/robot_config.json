@@ -1,0 +1,112 @@
+{
+  "robot": {
+    "name": "Anushka",
+    "wake_aliases": ["anushka", "anu", "ninja", "robot"],
+    "silence_timeout_sec": 30,
+    "face_absence_timeout_sec": 5,
+    "face_greeting_cooldown_sec": 45,
+    "language_hint": "hi-IN"
+  },
+  "camera": {
+    "device_index": 0,
+    "width": 640,
+    "height": 480,
+    "fps": 30,
+    "flip_horizontal": false
+  },
+  "vision": {
+    "yunet_model": "models/face_detection_yunet_2023mar.onnx",
+    "sface_model": "models/face_recognition_sface_2021dec.onnx",
+    "palm_model": "models/palm_detection_mediapipe_2023feb.onnx",
+    "handpose_model": "models/handpose_estimation_mediapipe_2023feb.onnx",
+    "faces_db_path": "data/faces/faces.json",
+    "face_score_threshold": 0.72,
+    "sface_cosine_threshold": 0.38,
+    "gesture_interval_frames": 3,
+    "gesture_hold_frames": 4,
+    "gesture_cooldown_ms": 2200
+  },
+  "pca9685": {
+    "i2c_device": "/dev/i2c-1",
+    "i2c_address": 64,
+    "pwm_freq_hz": 50,
+    "servo_min_us": 500,
+    "servo_max_us": 2500
+  },
+  "neck": {
+    "pan_channel": 0,
+    "tilt_channel": 1,
+    "pan_center_deg": 90.0,
+    "pan_min_deg": 35.0,
+    "pan_max_deg": 145.0,
+    "pan_invert": true,
+    "tilt_center_deg": 90.0,
+    "tilt_min_deg": 55.0,
+    "tilt_max_deg": 125.0,
+    "tilt_invert": false,
+    "kp_pan": 28.0,
+    "kd_pan": 6.0,
+    "kp_tilt": 22.0,
+    "kd_tilt": 5.0,
+    "deadband": 0.06,
+    "max_slew_deg_per_sec": 110.0,
+    "idle_recenter_sec": 6.0
+  },
+  "arms": {
+    "left_shoulder_channel": 2,
+    "left_elbow_channel": 3,
+    "right_shoulder_channel": 4,
+    "right_elbow_channel": 5,
+    "neutral": {
+      "left_shoulder": 20.0,
+      "left_elbow": 15.0,
+      "right_shoulder": 160.0,
+      "right_elbow": 165.0
+    },
+    "limits": {
+      "left_shoulder_min": 10.0,
+      "left_shoulder_max": 160.0,
+      "left_elbow_min": 10.0,
+      "left_elbow_max": 120.0,
+      "right_shoulder_min": 20.0,
+      "right_shoulder_max": 170.0,
+      "right_elbow_min": 60.0,
+      "right_elbow_max": 170.0
+    }
+  },
+  "base_l298n": {
+    "gpio_chip": "/dev/gpiochip0",
+    "ena_pin": 12,
+    "in1_pin": 5,
+    "in2_pin": 6,
+    "enb_pin": 13,
+    "in3_pin": 20,
+    "in4_pin": 21,
+    "forward_2ft_ms": 1100,
+    "turn_90deg_ms": 580,
+    "default_speed": 0.72,
+    "deadman_timeout_ms": 600
+  },
+  "ultrasonic": {
+    "gpio_chip": "/dev/gpiochip0",
+    "trig_pin": 23,
+    "echo_pin": 24,
+    "stop_distance_cm": 35.0,
+    "poll_interval_ms": 80
+  },
+  "bluetooth": {
+    "serial_device": "/dev/serial0",
+    "baud_rate": 9600
+  },
+  "audio": {
+    "sample_rate": 16000,
+    "vad_rms_threshold": 0.018,
+    "vad_silence_ms": 950,
+    "max_utterance_ms": 8500,
+    "tts_cache_dir": "data/tts_cache"
+  },
+  "ui": {
+    "auto_dual_display": true,
+    "http_port": 8080
+  }
+}
