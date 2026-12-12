@@ -9,8 +9,8 @@ cmake-build-*/
 *.o
 *.a
 *.so
-ninja_robot
-ninja_robot_calib
+/ninja_robot
+/ninja_robot_calib
 
 # Downloaded / generated runtime data
 models/*.onnx
