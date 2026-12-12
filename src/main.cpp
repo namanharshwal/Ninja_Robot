@@ -54,6 +54,7 @@ int main(int argc, char* argv[]) {
     }
 
     RobotConfig cfg = load_config(root_dir);
+    cv::setNumThreads(2);
     std::cout << "=== Ninja Robot (" << cfg.robot_name << ") Starting ===\n";
     std::cout << "TTS Voice: " << cfg.tts_voice << " | LLM: " << cfg.together_chat_model << "\n";
 
@@ -162,6 +163,7 @@ int main(int argc, char* argv[]) {
         auto last_bt_tel = std::chrono::steady_clock::now();
 
         while (vision_running.load() && !g_quit_requested.load()) {
+            try {
             cv::Mat frame;
             uint64_t seq = 0;
             if (!camera.get_latest_frame(frame, seq) || seq == last_seq) {
@@ -252,6 +254,10 @@ int main(int argc, char* argv[]) {
                 last_bt_tel = now;
                 bt.send_telemetry("D:" + std::to_string(static_cast<int>(snap.distance_cm)) +
                                   ",ST:" + snap.state + ",U:" + snap.active_user);
+            }
+            } catch (const std::exception& ex) {
+                std::cerr << "[Vision] Loop exception: " << ex.what() << "\n";
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
         }
     });

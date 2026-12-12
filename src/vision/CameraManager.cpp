@@ -45,7 +45,11 @@ void CameraManager::capture_loop() {
                 cap_.open(cfg_.camera_index);
             }
             if (cap_.isOpened()) {
-                cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
+                if (cfg_.camera_width <= 640 && cfg_.camera_height <= 480) {
+                    cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('Y', 'U', 'Y', 'V'));
+                } else {
+                    cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
+                }
                 cap_.set(cv::CAP_PROP_FRAME_WIDTH, cfg_.camera_width);
                 cap_.set(cv::CAP_PROP_FRAME_HEIGHT, cfg_.camera_height);
                 cap_.set(cv::CAP_PROP_FPS, cfg_.camera_fps);
@@ -62,7 +66,15 @@ void CameraManager::capture_loop() {
         }
 
         cv::Mat frame;
-        if (!cap_.read(frame) || frame.empty()) {
+        bool ok = false;
+        try {
+            ok = cap_.read(frame);
+        } catch (const cv::Exception& ex) {
+            std::cerr << "[Camera] Frame decode exception (skipping frame): " << ex.what() << "\n";
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            continue;
+        }
+        if (!ok || frame.empty()) {
             camera_open_.store(false);
             cap_.release();
             std::this_thread::sleep_for(std::chrono::milliseconds(250));

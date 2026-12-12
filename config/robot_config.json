@@ -22,7 +22,7 @@
     "faces_db_path": "data/faces/faces.json",
     "face_score_threshold": 0.72,
     "sface_cosine_threshold": 0.38,
-    "gesture_interval_frames": 3,
+    "gesture_interval_frames": 6,
     "gesture_hold_frames": 4,
     "gesture_cooldown_ms": 2200
   },
