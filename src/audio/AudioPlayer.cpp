@@ -69,20 +69,33 @@ bool AudioPlayer::play_mp3_blocking(const std::vector<uint8_t>& mp3_data,
     }
 
     snd_pcm_t* pcm = nullptr;
-    const std::string dev = cfg_.audio_playback_device.empty() ? "default" : cfg_.audio_playback_device;
-    if (snd_pcm_open(&pcm, dev.c_str(), SND_PCM_STREAM_PLAYBACK, 0) < 0) {
-        if (dev == "default" || snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0) {
-            std::cerr << "[AudioPlayer] Failed opening ALSA playback device\n";
-            if (on_amplitude) on_amplitude(0.0);
-            playing_.store(false);
-            return false;
+    std::vector<std::string> candidates;
+    if (!cfg_.audio_playback_device.empty() &&
+        cfg_.audio_playback_device != "auto" &&
+        cfg_.audio_playback_device != "default") {
+        candidates.push_back(cfg_.audio_playback_device);
+    }
+    candidates.push_back("plughw:CARD=Headphones,DEV=0");
+    candidates.push_back("default");
+    candidates.push_back("plughw:CARD=vc4hdmi0,DEV=0");
+    candidates.push_back("plughw:CARD=vc4hdmi1,DEV=0");
+
+    std::string opened_dev;
+    for (const auto& dev : candidates) {
+        if (snd_pcm_open(&pcm, dev.c_str(), SND_PCM_STREAM_PLAYBACK, 0) == 0) {
+            if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+                                   static_cast<unsigned int>(channels), static_cast<unsigned int>(rate),
+                                   1, 80000) == 0) {
+                opened_dev = dev;
+                break;
+            }
+            snd_pcm_close(pcm);
+            pcm = nullptr;
         }
     }
 
-    if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
-                           static_cast<unsigned int>(channels), static_cast<unsigned int>(rate),
-                           1, 80000) < 0) {
-        snd_pcm_close(pcm);
+    if (!pcm) {
+        std::cerr << "[AudioPlayer] Failed opening any ALSA playback device\n";
         if (on_amplitude) on_amplitude(0.0);
         playing_.store(false);
         return false;
