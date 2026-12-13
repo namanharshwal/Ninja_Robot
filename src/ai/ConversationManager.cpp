@@ -2,7 +2,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <future>
 #include <iostream>
+#include <nlohmann/json.hpp>
+
+namespace fs = std::filesystem;
 
 namespace ninja_robot {
 namespace {
@@ -68,7 +74,9 @@ ConversationManager::ConversationManager(const RobotConfig& cfg,
       base_(base),
       neck_(neck),
       last_activity_(std::chrono::steady_clock::now()),
-      last_face_seen_(std::chrono::steady_clock::now()) {}
+      last_face_seen_(std::chrono::steady_clock::now()) {
+    load_profiles();
+}
 
 ConversationManager::~ConversationManager() {
     stop();
@@ -120,6 +128,89 @@ void ConversationManager::push_transcript(const std::string& speaker, const std:
     }
 }
 
+void ConversationManager::load_profiles() {
+    const std::string path = resolve_path(cfg_.project_root, "data/faces/profiles.json");
+    if (!fs::exists(path)) return;
+    try {
+        std::ifstream in(path);
+        nlohmann::json j;
+        in >> j;
+        if (!j.is_object()) return;
+        for (auto& [key, val] : j.items()) {
+            PersonProfile p;
+            p.name = val.value("name", key);
+            p.preferred_lang = val.value("preferred_lang", "");
+            p.visits = val.value("visits", 0);
+            p.facts = val.value("facts", std::vector<std::string>{});
+            if (val.contains("recent_history") && val["recent_history"].is_array()) {
+                for (const auto& m : val["recent_history"]) {
+                    p.recent_history.push_back({m.value("role", "user"), m.value("content", "")});
+                }
+            }
+            profiles_[to_lower_ascii(p.name)] = std::move(p);
+        }
+        std::cout << "[Memory] Loaded " << profiles_.size() << " person profile(s)\n";
+    } catch (const std::exception& ex) {
+        std::cerr << "[Memory] Failed loading profiles: " << ex.what() << "\n";
+    }
+}
+
+void ConversationManager::save_profiles() const {
+    try {
+        const fs::path path(resolve_path(cfg_.project_root, "data/faces/profiles.json"));
+        fs::create_directories(path.parent_path());
+        nlohmann::json j = nlohmann::json::object();
+        for (const auto& [k, p] : profiles_) {
+            nlohmann::json hist = nlohmann::json::array();
+            for (const auto& m : p.recent_history) {
+                hist.push_back({{"role", m.role}, {"content", m.content}});
+            }
+            j[k] = {
+                {"name", p.name},
+                {"preferred_lang", p.preferred_lang},
+                {"visits", p.visits},
+                {"facts", p.facts},
+                {"recent_history", hist}
+            };
+        }
+        std::ofstream out(path);
+        out << j.dump(2);
+    } catch (const std::exception& ex) {
+        std::cerr << "[Memory] Failed saving profiles: " << ex.what() << "\n";
+    }
+}
+
+std::string ConversationManager::build_user_memory_summary(const std::string& user_name) const {
+    if (user_name.empty()) return "";
+    auto it = profiles_.find(to_lower_ascii(user_name));
+    if (it == profiles_.end()) return "";
+    const auto& p = it->second;
+    std::string out = "Visits=" + std::to_string(std::max(1, p.visits));
+    if (!p.facts.empty()) {
+        out += "; Remembered=";
+        for (size_t i = 0; i < p.facts.size(); ++i) {
+            if (i > 0) out += " | ";
+            out += p.facts[i];
+        }
+    }
+    return out;
+}
+
+void ConversationManager::record_turn_memory(const std::string& user_name, const std::string& u_msg,
+                                               const std::string& a_msg, const std::string& lang) {
+    if (user_name.empty()) return;
+    const std::string key = to_lower_ascii(user_name);
+    auto& p = profiles_[key];
+    p.name = user_name;
+    if (!lang.empty()) p.preferred_lang = lang;
+    p.recent_history.push_back({"user", u_msg});
+    p.recent_history.push_back({"assistant", a_msg});
+    while (p.recent_history.size() > 8) {
+        p.recent_history.erase(p.recent_history.begin(), p.recent_history.begin() + 2);
+    }
+    save_profiles();
+}
+
 void ConversationManager::on_face_observation(bool any_face_visible, const std::string& recognized_name) {
     const auto now = std::chrono::steady_clock::now();
     const bool was_visible = any_face_visible_.exchange(any_face_visible);
@@ -150,16 +241,35 @@ void ConversationManager::on_face_observation(bool any_face_visible, const std::
             should_greet = true;
             if (!recognized_name.empty()) {
                 awaiting_name_ = false;
-                greet_text = "नमस्ते " + recognized_name + " जी! फिर से मिलकर अच्छा लगा। बताइए, मैं आपकी क्या मदद कर सकती हूँ?";
+                auto& prof = profiles_[to_lower_ascii(recognized_name)];
+                prof.name = recognized_name;
+                prof.visits += 1;
+                if (!prof.preferred_lang.empty()) preferred_lang_ = prof.preferred_lang;
+                if (history_.empty() && !prof.recent_history.empty()) {
+                    history_ = prof.recent_history;
+                }
+                save_profiles();
+                if (preferred_lang_ == "en") {
+                    greet_text = "Welcome back, " + recognized_name + "! Great to see you again. What can I help you with?";
+                } else {
+                    greet_text = "नमस्ते " + recognized_name + " जी! फिर से मिलकर बहुत खुशी हुई। बताइए, मैं आपकी क्या मदद कर सकती हूँ?";
+                }
             } else {
                 awaiting_name_ = true;
                 greet_text = "नमस्ते! मैं " + cfg_.robot_name +
                              " हूँ। आपका नाम क्या है, ताकि मैं आपको पहचान कर याद रख सकूँ?";
             }
-        } else if (state_.load() == RobotState::ActiveListening && active_user_.empty() &&
-                   !recognized_name.empty()) {
+        } else if (active_user_.empty() && !recognized_name.empty()) {
             active_user_ = recognized_name;
             awaiting_name_ = false;
+            auto& prof = profiles_[to_lower_ascii(recognized_name)];
+            prof.name = recognized_name;
+            if (!prof.preferred_lang.empty() && preferred_lang_.empty()) {
+                preferred_lang_ = prof.preferred_lang;
+            }
+            if (history_.empty() && !prof.recent_history.empty()) {
+                history_ = prof.recent_history;
+            }
         }
     }
 
@@ -345,9 +455,30 @@ void ConversationManager::execute_commands(const std::vector<std::string>& cmds)
                     active_user_ = ename;
                     awaiting_name_ = false;
                     last_greeted_[ename] = std::chrono::steady_clock::now();
+                    auto& prof = profiles_[to_lower_ascii(ename)];
+                    prof.name = ename;
+                    if (prof.visits == 0) prof.visits = 1;
+                    save_profiles();
                     std::cout << "[FaceEnroll] Auto-enrolled lightweight identity for '" << ename << "'\n";
                 } else {
                     std::cerr << "[FaceEnroll] Could not enroll '" << ename << "': " << msg << "\n";
+                }
+            }
+        } else if (c.rfind("REMEMBER:", 0) == 0) {
+            std::string fact = c.substr(9);
+            while (!fact.empty() && std::isspace(static_cast<unsigned char>(fact.front()))) fact.erase(fact.begin());
+            while (!fact.empty() && std::isspace(static_cast<unsigned char>(fact.back()))) fact.pop_back();
+            if (!fact.empty()) {
+                std::lock_guard<std::mutex> lock(state_mu_);
+                if (!active_user_.empty()) {
+                    auto& prof = profiles_[to_lower_ascii(active_user_)];
+                    prof.name = active_user_;
+                    if (std::find(prof.facts.begin(), prof.facts.end(), fact) == prof.facts.end()) {
+                        prof.facts.push_back(fact);
+                        while (prof.facts.size() > 8) prof.facts.erase(prof.facts.begin());
+                        save_profiles();
+                        std::cout << "[Memory] Saved fact for '" << active_user_ << "': " << fact << "\n";
+                    }
                 }
             }
         }
@@ -398,6 +529,10 @@ void ConversationManager::speak_blocking(const std::string& text, const std::str
 }
 
 void ConversationManager::worker_loop() {
+    // Pre-warm Together AI HTTP/2 and Edge TTS DNS/TLS so first user reply is instant
+    tts_.warmup();
+    llm_.warmup();
+
     while (running_.load()) {
         TaskItem job;
         {
@@ -477,35 +612,144 @@ void ConversationManager::worker_loop() {
         set_state(RobotState::Thinking);
         std::vector<ChatMessage> hist_copy;
         std::string u_name;
+        std::string u_mem;
         {
             std::lock_guard<std::mutex> lock(state_mu_);
             hist_copy = history_;
             u_name = active_user_;
+            u_mem = build_user_memory_summary(u_name);
         }
+
+        // Stream LLM tokens -> synthesize & play Sentence 1 immediately while pre-fetching Sentence 2+
+        struct SentItem { std::string text; std::string lang; };
+        std::mutex pipe_mu;
+        std::condition_variable pipe_cv;
+        std::deque<SentItem> pipe_q;
+        bool pipe_done = false;
+        bool first_spoken = false;
+
+        std::thread speak_pipe([&]() {
+            auto pick_voice = [&](const std::string& txt, const std::string& lc) {
+                std::string chosen = lc;
+                if (chosen.empty()) {
+                    chosen = contains_devanagari(txt) ? "hi" : (pref_lang.empty() ? "en" : pref_lang);
+                }
+                return (chosen == "hi") ? cfg_.tts_voice : cfg_.tts_voice_en;
+            };
+            std::future<std::vector<uint8_t>> prefetched_mp3;
+            bool has_prefetched = false;
+
+            while (running_.load()) {
+                SentItem cur;
+                {
+                    std::unique_lock<std::mutex> lk(pipe_mu);
+                    pipe_cv.wait(lk, [&] { return !running_.load() || pipe_done || !pipe_q.empty(); });
+                    if (!running_.load() || (pipe_q.empty() && pipe_done)) break;
+                    cur = std::move(pipe_q.front());
+                    pipe_q.pop_front();
+                }
+
+                std::vector<uint8_t> mp3;
+                if (has_prefetched) {
+                    mp3 = prefetched_mp3.get();
+                    has_prefetched = false;
+                } else {
+                    std::string err;
+                    const std::string v = pick_voice(cur.text, cur.lang);
+                    if (!tts_.synthesize_mp3(cur.text, mp3, err, true, v)) {
+                        std::cerr << "[EdgeTTS] Synthesis failed: " << err << "\n";
+                        continue;
+                    }
+                }
+
+                // If another sentence is already waiting, synthesize it concurrently during playback!
+                {
+                    std::lock_guard<std::mutex> lk(pipe_mu);
+                    if (!pipe_q.empty() && !has_prefetched) {
+                        const SentItem nxt = pipe_q.front();
+                        const std::string nv = pick_voice(nxt.text, nxt.lang);
+                        prefetched_mp3 = std::async(std::launch::async, [&, nxt, nv]() {
+                            std::vector<uint8_t> buf;
+                            std::string err;
+                            (void)tts_.synthesize_mp3(nxt.text, buf, err, true, nv);
+                            return buf;
+                        });
+                        has_prefetched = true;
+                    }
+                }
+
+                if (!mp3.empty()) {
+                    if (!first_spoken) {
+                        first_spoken = true;
+                        set_state(RobotState::Speaking);
+                    }
+                    std::cout << "[EdgeTTS] Speaking (" << pick_voice(cur.text, cur.lang) << "): " << cur.text << "\n";
+                    capture_.set_muted(true);
+                    arms_.set_speaking_active(true);
+                    player_.play_mp3_blocking(mp3, [this](double rms) {
+                        if (on_amp_) on_amp_(rms);
+                    });
+                }
+            }
+            if (has_prefetched) {
+                (void)prefetched_mp3.get();
+            }
+            arms_.set_speaking_active(false);
+            if (first_spoken) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(160));
+                capture_.set_muted(false);
+                std::lock_guard<std::mutex> lock(state_mu_);
+                last_activity_ = std::chrono::steady_clock::now();
+            }
+        });
 
         std::string reply;
         std::vector<std::string> cmds;
         std::string reply_lang;
         std::string chat_err;
-        if (!llm_.chat_reply(hist_copy, u_name, user_text, pref_lang,
-                             reply, cmds, reply_lang, chat_err)) {
+        const bool chat_ok = llm_.chat_reply_streaming(
+            hist_copy, u_name, u_mem, user_text, pref_lang,
+            [&](const std::string& sent, const std::string& slang) {
+                std::lock_guard<std::mutex> lk(pipe_mu);
+                pipe_q.push_back({sent, slang});
+                pipe_cv.notify_one();
+            },
+            reply, cmds, reply_lang, chat_err);
+
+        {
+            std::lock_guard<std::mutex> lk(pipe_mu);
+            pipe_done = true;
+        }
+        pipe_cv.notify_one();
+        if (speak_pipe.joinable()) speak_pipe.join();
+
+        if (!chat_ok) {
             std::cerr << "[TogetherChat] Error: " << chat_err << "\n";
             set_state(RobotState::ActiveListening);
             continue;
         }
 
+        if (!reply.empty()) {
+            push_transcript(cfg_.robot_name, reply);
+        }
+
+        execute_commands(cmds);
         {
             std::lock_guard<std::mutex> lock(state_mu_);
             if (!reply_lang.empty()) preferred_lang_ = reply_lang;
             history_.push_back({"user", user_text});
             history_.push_back({"assistant", reply});
-            while (history_.size() > 12) {
+            while (history_.size() > 24) {
                 history_.erase(history_.begin(), history_.begin() + 2);
             }
+            if (!active_user_.empty()) {
+                record_turn_memory(active_user_, user_text, reply, preferred_lang_);
+            }
+            last_activity_ = std::chrono::steady_clock::now();
         }
-
-        execute_commands(cmds);
-        speak_blocking(reply, reply_lang);
+        if (state_.load() == RobotState::Speaking || state_.load() == RobotState::Thinking) {
+            set_state(RobotState::ActiveListening);
+        }
     }
 }
 

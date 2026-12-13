@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <iostream>
 #include <netdb.h>
+#include <netinet/tcp.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <openssl/sha.h>
@@ -321,7 +322,44 @@ double parse_http_date(const std::string& date_str) {
 
 }  // namespace
 
-EdgeTTSClient::EdgeTTSClient(const RobotConfig& cfg) : cfg_(cfg) {}
+EdgeTTSClient::EdgeTTSClient(const RobotConfig& cfg) : cfg_(cfg) {
+    SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
+    if (ctx) {
+        SSL_CTX_set_default_verify_paths(ctx);
+    }
+    ssl_ctx_ = ctx;
+}
+
+EdgeTTSClient::~EdgeTTSClient() {
+    if (ssl_ctx_) {
+        SSL_CTX_free(static_cast<SSL_CTX*>(ssl_ctx_));
+        ssl_ctx_ = nullptr;
+    }
+}
+
+void EdgeTTSClient::warmup() {
+    std::lock_guard<std::mutex> lk(dns_mu_);
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* res = nullptr;
+    if (getaddrinfo(kEdgeHost, "443", &hints, &res) == 0 && res) {
+        cached_addrs_.clear();
+        for (auto* p = res; p; p = p->ai_next) {
+            if (p->ai_addrlen <= sizeof(CachedEndpoint::addr_buf)) {
+                CachedEndpoint ep;
+                ep.family = p->ai_family;
+                ep.socktype = p->ai_socktype;
+                ep.protocol = p->ai_protocol;
+                ep.addr_len = static_cast<size_t>(p->ai_addrlen);
+                std::memcpy(ep.addr_buf, p->ai_addr, ep.addr_len);
+                cached_addrs_.push_back(ep);
+            }
+        }
+        freeaddrinfo(res);
+        dns_cached_at_ = std::chrono::steady_clock::now();
+    }
+}
 
 std::string EdgeTTSClient::generate_sec_ms_gec_v2(double clock_skew_sec) {
     const double now_unix =
@@ -386,47 +424,83 @@ bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, const std::strin
     out_mp3.clear();
     out_http_status = 0;
 
-    addrinfo hints{};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* res = nullptr;
-    if (getaddrinfo(kEdgeHost, "443", &hints, &res) != 0 || !res) {
+    std::vector<CachedEndpoint> addrs;
+    {
+        std::lock_guard<std::mutex> lk(dns_mu_);
+        const auto age = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - dns_cached_at_).count();
+        if (cached_addrs_.empty() || age > 300) {
+            addrinfo hints{};
+            hints.ai_family = AF_UNSPEC;
+            hints.ai_socktype = SOCK_STREAM;
+            addrinfo* res = nullptr;
+            if (getaddrinfo(kEdgeHost, "443", &hints, &res) == 0 && res) {
+                cached_addrs_.clear();
+                for (auto* p = res; p; p = p->ai_next) {
+                    if (p->ai_addrlen <= sizeof(CachedEndpoint::addr_buf)) {
+                        CachedEndpoint ep;
+                        ep.family = p->ai_family;
+                        ep.socktype = p->ai_socktype;
+                        ep.protocol = p->ai_protocol;
+                        ep.addr_len = static_cast<size_t>(p->ai_addrlen);
+                        std::memcpy(ep.addr_buf, p->ai_addr, ep.addr_len);
+                        cached_addrs_.push_back(ep);
+                    }
+                }
+                freeaddrinfo(res);
+                dns_cached_at_ = std::chrono::steady_clock::now();
+            }
+        }
+        addrs = cached_addrs_;
+    }
+    if (addrs.empty()) {
         out_error = "DNS resolution failed for speech.platform.bing.com";
         return false;
     }
 
     int sock = -1;
-    for (auto* p = res; p; p = p->ai_next) {
-        sock = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+    for (const auto& ep : addrs) {
+        sock = socket(ep.family, ep.socktype, ep.protocol);
         if (sock < 0) continue;
-        timeval tv{10, 0};
+        timeval tv{6, 0};
         setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        if (connect(sock, p->ai_addr, p->ai_addrlen) == 0) break;
+        int nd = 1;
+        setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &nd, sizeof(nd));
+        if (connect(sock, reinterpret_cast<const sockaddr*>(ep.addr_buf),
+                    static_cast<socklen_t>(ep.addr_len)) == 0) {
+            break;
+        }
         close(sock);
         sock = -1;
     }
-    freeaddrinfo(res);
     if (sock < 0) {
+        {
+            std::lock_guard<std::mutex> lk(dns_mu_);
+            cached_addrs_.clear();
+        }
         out_error = "TCP connect failed";
         return false;
     }
 
-    SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
-    SSL_CTX_set_default_verify_paths(ctx);
+    SSL_CTX* ctx = static_cast<SSL_CTX*>(ssl_ctx_);
+    if (!ctx) {
+        close(sock);
+        out_error = "SSL_CTX not available";
+        return false;
+    }
     SSL* ssl = SSL_new(ctx);
     SSL_set_tlsext_host_name(ssl, kEdgeHost);
     SSL_set_fd(ssl, sock);
 
     if (SSL_connect(ssl) <= 0) {
         SSL_free(ssl);
-        SSL_CTX_free(ctx);
         close(sock);
         out_error = "TLS handshake failed";
         return false;
     }
 
-    const std::string gec = generate_sec_ms_gec_v2(clock_skew_sec_);
+    const std::string gec = generate_sec_ms_gec_v2(clock_skew_sec_.load());
     const std::string muid = generate_muid();
     const std::string conn_id = generate_uuid_hex();
     uint8_t key_raw[16];
@@ -477,7 +551,6 @@ bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, const std::strin
         out_error = "Edge TTS WebSocket HTTP " + std::to_string(out_http_status);
         SSL_shutdown(ssl);
         SSL_free(ssl);
-        SSL_CTX_free(ctx);
         close(sock);
         return false;
     }
@@ -542,7 +615,6 @@ bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, const std::strin
 
     SSL_shutdown(ssl);
     SSL_free(ssl);
-    SSL_CTX_free(ctx);
     close(sock);
 
     if (out_mp3.empty()) {
@@ -583,7 +655,7 @@ bool EdgeTTSClient::synthesize_mp3(const std::string& text, std::vector<uint8_t>
             if (server_ts > 0.0) {
                 const double local_ts =
                     std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-                clock_skew_sec_ = server_ts - local_ts;
+                clock_skew_sec_.store(server_ts - local_ts);
             }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(150));

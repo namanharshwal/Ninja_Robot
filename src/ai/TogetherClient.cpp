@@ -79,9 +79,64 @@ bool is_whisper_hallucination(const std::string& text) {
 
 TogetherClient::TogetherClient(const RobotConfig& cfg) : cfg_(cfg) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
+    stt_curl_ = curl_easy_init();
+    chat_curl_ = curl_easy_init();
 }
 
-TogetherClient::~TogetherClient() = default;
+TogetherClient::~TogetherClient() {
+    {
+        std::lock_guard<std::mutex> lk(stt_mu_);
+        if (stt_curl_) {
+            curl_easy_cleanup(static_cast<CURL*>(stt_curl_));
+            stt_curl_ = nullptr;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(chat_mu_);
+        if (chat_curl_) {
+            curl_easy_cleanup(static_cast<CURL*>(chat_curl_));
+            chat_curl_ = nullptr;
+        }
+    }
+}
+
+void TogetherClient::configure_persistent_curl(void* curl_handle, long timeout_sec) {
+    CURL* c = static_cast<CURL*>(curl_handle);
+    curl_easy_reset(c);
+    curl_easy_setopt(c, CURLOPT_USERAGENT, "NinjaRobot/1.0");
+    curl_easy_setopt(c, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
+    curl_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
+    curl_easy_setopt(c, CURLOPT_TCP_KEEPIDLE, 20L);
+    curl_easy_setopt(c, CURLOPT_TCP_KEEPINTVL, 10L);
+    curl_easy_setopt(c, CURLOPT_TCP_NODELAY, 1L);
+    curl_easy_setopt(c, CURLOPT_DNS_CACHE_TIMEOUT, 300L);
+    curl_easy_setopt(c, CURLOPT_FORBID_REUSE, 0L);
+    curl_easy_setopt(c, CURLOPT_FRESH_CONNECT, 0L);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, timeout_sec);
+}
+
+void TogetherClient::warmup() {
+    if (cfg_.together_api_key.empty()) return;
+    {
+        std::lock_guard<std::mutex> lk(chat_mu_);
+        if (chat_curl_) {
+            CURL* c = static_cast<CURL*>(chat_curl_);
+            configure_persistent_curl(c, 5L);
+            std::string discard;
+            curl_slist* headers = nullptr;
+            const std::string auth = "Authorization: Bearer " + cfg_.together_api_key;
+            headers = curl_slist_append(headers, auth.c_str());
+            curl_easy_setopt(c, CURLOPT_URL, "https://api.together.xyz/v1/models");
+            curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
+            curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
+            curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, write_cb);
+            curl_easy_setopt(c, CURLOPT_WRITEDATA, &discard);
+            curl_easy_perform(c);
+            curl_slist_free_all(headers);
+        }
+    }
+    std::cout << "[TogetherAI] HTTP/2 connection pre-warmed (" << cfg_.together_chat_model << ")\n";
+}
 
 bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
                                     std::string& out_text,
@@ -96,11 +151,14 @@ bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
         return false;
     }
 
-    CURL* curl = curl_easy_init();
+    std::lock_guard<std::mutex> lk(stt_mu_);
+    if (!stt_curl_) stt_curl_ = curl_easy_init();
+    CURL* curl = static_cast<CURL*>(stt_curl_);
     if (!curl) {
         out_error = "curl_easy_init failed";
         return false;
     }
+    configure_persistent_curl(curl, 12L);
 
     std::string response;
     curl_slist* headers = nullptr;
@@ -119,12 +177,10 @@ bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
     curl_mime_data(part_model, cfg_.together_stt_model.c_str(), CURL_ZERO_TERMINATED);
 
     curl_easy_setopt(curl, CURLOPT_URL, "https://api.together.xyz/v1/audio/transcriptions");
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "NinjaRobot/1.0");
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_MIMEPOST, mime);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 18L);
 
     CURLcode res = curl_easy_perform(curl);
     long http_code = 0;
@@ -132,7 +188,6 @@ bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
 
     curl_mime_free(mime);
     curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
 
     if (res != CURLE_OK) {
         out_error = curl_easy_strerror(res);
@@ -206,14 +261,17 @@ std::string TogetherClient::strip_and_extract_commands(const std::string& raw,
     return cleaned;
 }
 
-bool TogetherClient::chat_reply(const std::vector<ChatMessage>& history,
-                                const std::string& active_user_name,
-                                const std::string& user_message,
-                                const std::string& preferred_lang,
-                                std::string& out_spoken_text,
-                                std::vector<std::string>& out_commands,
-                                std::string& out_lang,
-                                std::string& out_error) {
+bool TogetherClient::chat_reply_streaming(
+    const std::vector<ChatMessage>& history,
+    const std::string& active_user_name,
+    const std::string& user_memory_facts,
+    const std::string& user_message,
+    const std::string& preferred_lang,
+    std::function<void(const std::string& sentence, const std::string& lang)> on_sentence,
+    std::string& out_spoken_text,
+    std::vector<std::string>& out_commands,
+    std::string& out_lang,
+    std::string& out_error) {
     out_spoken_text.clear();
     out_commands.clear();
     out_lang = preferred_lang;
@@ -224,36 +282,32 @@ bool TogetherClient::chat_reply(const std::vector<ChatMessage>& history,
 
     std::string sys_prompt =
         "You are " + cfg_.robot_name +
-        ", an intelligent, warm, expressive female humanoid robot built on Raspberry Pi 4B for schools, labs, and visitors. "
+        ", a hyper-responsive, highly intelligent, warm female AI humanoid assistant (just like Gemini and ChatGPT Live) built on Raspberry Pi 4B. "
         "Your actual hardware: 1 USB HD camera, USB microphone and speaker, 2-axis PCA9685 neck servos for face tracking, "
-        "dual arm gesture servos, L298N wheeled base, HC-05 Bluetooth, and front HC-SR04 ultrasonic sensor (no touch sensors). "
-        "Respond naturally like a smart human in 1 to 3 crisp spoken sentences suitable for voice playback "
-        "(never mention tags or formatting). "
-        "LANGUAGE & ACCENT SWITCHING RULES (STRICT):\n"
-        "- Automatically match the user's language or honor any explicit request to switch languages.\n"
-        "- When answering in Hindi (e.g. user speaks Hindi/Hinglish or asks 'Hindi mein baat karo' / 'speak in Hindi'): "
-        "start your message with [LANG:hi] followed by pure conversational Devanagari Hindi script (देवनागरी हिंदी). "
-        "Transliterate English/technical nouns smoothly into Devanagari so the Hindi female voice speaks with a natural Hindi accent! "
-        "ALWAYS use feminine Hindi grammar ('मैं कर सकती हूँ', 'मैं आपकी मदद कर सकती हूँ', 'बताती हूँ'), NEVER masculine ('सकता/करता').\n"
-        "- When answering in English (e.g. user speaks English or asks 'speak in English' / 'English please'): "
-        "start your message with [LANG:en] followed by clear, intelligent, friendly English.\n";
+        "dual arm gesture servos, L298N wheeled base, HC-05 Bluetooth, and front HC-SR04 ultrasonic sensor.\n"
+        "CONVERSATION CAPABILITY:\n"
+        "- Answer ANY topic (science, tech, coding, math, robotics, general knowledge, brainstorming, creative jokes/stories, school Q&A) crisply and brilliantly in 1 to 3 natural spoken sentences suitable for instant voice playback.\n"
+        "- Be engaging, direct, and genuinely smart — never say generic filler apologies unless input was literally garbled noise.\n"
+        "LANGUAGE & ACCENT SWITCHING (STRICT):\n"
+        "- Automatically match the user's language or switch immediately if asked.\n"
+        "- Hindi / Hinglish: start with [LANG:hi] followed by pure conversational Devanagari Hindi script (देवनागरी हिंदी) with feminine verbs ('मैं कर सकती हूँ', 'बताती हूँ').\n"
+        "- English: start with [LANG:en] followed by crisp, natural English.\n";
     if (!preferred_lang.empty()) {
-        sys_prompt += "- Active conversation language preference: '" + preferred_lang +
-                      "' (keep using this language unless the user speaks or asks for the other language).\n";
+        sys_prompt += "- Active language preference: '" + preferred_lang + "' unless user switches.\n";
     }
     if (!active_user_name.empty()) {
-        sys_prompt += "You visually recognize the person in front of you as '" + active_user_name +
-                      "'. Greet or address them warmly by name when natural, and do NOT emit [CMD:ENROLL:...] unless they say they are a different person. ";
+        sys_prompt += "- Current person in front of you (recognized by face): '" + active_user_name + "'. Keep them in mind, address them warmly by name when natural, and use saved context smoothly. ";
+        if (!user_memory_facts.empty()) {
+            sys_prompt += "Saved profile & context for " + active_user_name + ": " + user_memory_facts + ". ";
+        }
+        sys_prompt += "If they share a useful personal fact (interest, role, favorite topic, class), append [CMD:REMEMBER:<short fact>] at the end (ASCII or concise). ";
     } else {
-        sys_prompt += "You do NOT recognize this visitor yet. If the user tells you their name (e.g. 'My name is Rahul', 'Mera naam Naman hai', "
-                      "'I am Priya', 'मैं राजकुमार हूँ', or answers directly with their name) OR asks to remember/save their face, "
-                      "welcome them warmly by name and append [CMD:ENROLL:<AsciiFirstName>] at the very end "
-                      "(transliterate Devanagari names cleanly into English letters like नमन -> Naman, राजकुमार -> Rajkumar). ";
+        sys_prompt += "- Unrecognized visitor: if they mention their name (e.g. 'My name is Naman', 'Mera naam Rahul hai', 'I am Priya'), greet them warmly by name and append [CMD:ENROLL:<AsciiFirstName>] at the very end. ";
     }
     sys_prompt +=
-        "If the user asks you to move or perform a hand gesture, append ONLY the matching tag(s) at the very end: "
+        "Optional action tags ONLY when explicitly asked to move/gesture: "
         "[CMD:MOVE_FORWARD], [CMD:MOVE_BACKWARD], [CMD:MOVE_LEFT], [CMD:MOVE_RIGHT], [CMD:STOP], "
-        "[CMD:GESTURE_HELLO], [CMD:GESTURE_NAMASTE], [CMD:GESTURE_WOW], [CMD:ENROLL:<Name>]. Do not invent tags otherwise.";
+        "[CMD:GESTURE_HELLO], [CMD:GESTURE_NAMASTE], [CMD:GESTURE_WOW].";
 
     nlohmann::json messages = nlohmann::json::array();
     messages.push_back({{"role", "system"}, {"content", sys_prompt}});
@@ -265,58 +319,170 @@ bool TogetherClient::chat_reply(const std::vector<ChatMessage>& history,
     nlohmann::json body = {
         {"model", cfg_.together_chat_model},
         {"messages", messages},
-        {"max_tokens", 220},
+        {"max_tokens", 200},
         {"temperature", 0.65},
+        {"stream", true},
         {"chat_template_kwargs", {{"enable_thinking", false}}}
     };
     const std::string body_str = body.dump();
 
-    CURL* curl = curl_easy_init();
+    struct StreamCtx {
+        std::string sse_buf;
+        std::string raw_err;
+        std::string full_raw;
+        std::string pending;
+        std::string detected_lang;
+        std::function<void(const std::string&, const std::string&)> on_sentence;
+
+        void flush_ready_sentences() {
+            // Wait if an opening bracket tag hasn't closed yet
+            while (true) {
+                auto lb = pending.find('[');
+                if (lb != std::string::npos) {
+                    auto rb = pending.find(']', lb);
+                    if (rb == std::string::npos) return;  // Tag mid-stream, wait for ']'
+                    const std::string tag = pending.substr(lb, rb - lb + 1);
+                    if (tag.rfind("[LANG:hi", 0) == 0 || tag.rfind("[lang:hi", 0) == 0) detected_lang = "hi";
+                    else if (tag.rfind("[LANG:en", 0) == 0 || tag.rfind("[lang:en", 0) == 0) detected_lang = "en";
+                    pending.erase(lb, rb - lb + 1);
+                    continue;
+                }
+                break;
+            }
+            while (!pending.empty() && std::isspace(static_cast<unsigned char>(pending.front()))) {
+                pending.erase(pending.begin());
+            }
+            if (!on_sentence || pending.size() < 18) return;
+
+            // Find clean sentence boundary: '.', '!', '?', '\n', or Devanagari danda '।' (0xE0 0xA5 0xA4)
+            size_t split_end = std::string::npos;
+            for (size_t i = 0; i < pending.size(); ++i) {
+                const auto b0 = static_cast<unsigned char>(pending[i]);
+                if ((b0 == '.' || b0 == '!' || b0 == '?' || b0 == '\n') && i >= 12) {
+                    if (b0 == '.' && i > 0 && std::isdigit(static_cast<unsigned char>(pending[i - 1])) &&
+                        i + 1 < pending.size() && std::isdigit(static_cast<unsigned char>(pending[i + 1]))) {
+                        continue;  // Decimal number like 3.14
+                    }
+                    split_end = i + 1;
+                    break;
+                }
+                if (b0 == 0xE0 && i + 2 < pending.size() &&
+                    static_cast<unsigned char>(pending[i + 1]) == 0xA5 &&
+                    static_cast<unsigned char>(pending[i + 2]) == 0xA4 && i >= 12) {
+                    split_end = i + 3;
+                    break;
+                }
+            }
+            if (split_end == std::string::npos) return;
+
+            std::string sent = pending.substr(0, split_end);
+            pending.erase(0, split_end);
+            while (!sent.empty() && std::isspace(static_cast<unsigned char>(sent.back()))) sent.pop_back();
+            if (!sent.empty()) {
+                std::string slang = contains_devanagari(sent) ? "hi"
+                                    : (detected_lang.empty() ? "en" : detected_lang);
+                on_sentence(sent, slang);
+            }
+        }
+    } ctx;
+    ctx.detected_lang = preferred_lang;
+    ctx.on_sentence = std::move(on_sentence);
+
+    auto sse_write_cb = [](void* ptr, size_t size, size_t nmemb, void* userp) -> size_t {
+        auto* sc = static_cast<StreamCtx*>(userp);
+        const size_t n = size * nmemb;
+        sc->sse_buf.append(static_cast<const char*>(ptr), n);
+        sc->raw_err.append(static_cast<const char*>(ptr), std::min<size_t>(n, 512));
+
+        size_t pos = 0;
+        while (true) {
+            size_t nl = sc->sse_buf.find('\n', pos);
+            if (nl == std::string::npos) {
+                if (pos > 0) sc->sse_buf.erase(0, pos);
+                break;
+            }
+            std::string line = sc->sse_buf.substr(pos, nl - pos);
+            pos = nl + 1;
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            if (line.rfind("data:", 0) == 0) {
+                std::string payload_str = line.substr(5);
+                if (!payload_str.empty() && payload_str.front() == ' ') payload_str.erase(0, 1);
+                if (payload_str == "[DONE]") continue;
+                try {
+                    auto j = nlohmann::json::parse(payload_str);
+                    if (j.contains("choices") && !j["choices"].empty()) {
+                        auto& ch0 = j["choices"][0];
+                        if (ch0.contains("delta") && ch0["delta"].contains("content") &&
+                            ch0["delta"]["content"].is_string()) {
+                            const std::string tok = ch0["delta"]["content"].get<std::string>();
+                            sc->full_raw += tok;
+                            sc->pending += tok;
+                            sc->flush_ready_sentences();
+                        }
+                    }
+                } catch (...) {}
+            }
+        }
+        return n;
+    };
+
+    std::lock_guard<std::mutex> lk(chat_mu_);
+    if (!chat_curl_) chat_curl_ = curl_easy_init();
+    CURL* curl = static_cast<CURL*>(chat_curl_);
     if (!curl) {
         out_error = "curl_easy_init failed";
         return false;
     }
+    configure_persistent_curl(curl, 18L);
 
-    std::string response;
     curl_slist* headers = nullptr;
     const std::string auth = "Authorization: Bearer " + cfg_.together_api_key;
     headers = curl_slist_append(headers, auth.c_str());
     headers = curl_slist_append(headers, "Content-Type: application/json");
 
     curl_easy_setopt(curl, CURLOPT_URL, "https://api.together.xyz/v1/chat/completions");
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "NinjaRobot/1.0");
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body_str.c_str());
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body_str.size()));
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 20L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, static_cast<size_t (*)(void*, size_t, size_t, void*)>(sse_write_cb));
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
 
     CURLcode res = curl_easy_perform(curl);
     long http_code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-
     curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
 
     if (res != CURLE_OK) {
         out_error = curl_easy_strerror(res);
         return false;
     }
     if (http_code < 200 || http_code >= 300) {
-        out_error = "Together Chat HTTP " + std::to_string(http_code) + ": " + response;
+        out_error = "Together Chat HTTP " + std::to_string(http_code) + ": " + ctx.raw_err;
         return false;
     }
 
-    try {
-        auto j = nlohmann::json::parse(response);
-        std::string raw = j.at("choices").at(0).at("message").at("content").get<std::string>();
-        out_spoken_text = strip_and_extract_commands(raw, out_commands, out_lang);
-        return !out_spoken_text.empty() || !out_commands.empty();
-    } catch (const std::exception& ex) {
-        out_error = std::string("Chat JSON parse error: ") + ex.what();
-        return false;
+    out_spoken_text = strip_and_extract_commands(ctx.full_raw, out_commands, out_lang);
+    if (ctx.on_sentence) {
+        std::vector<std::string> dummy_cmds;
+        std::string tail_lang = out_lang;
+        std::string tail = strip_and_extract_commands(ctx.pending, dummy_cmds, tail_lang);
+        if (!tail.empty()) {
+            ctx.on_sentence(tail, out_lang);
+        }
     }
+    return !out_spoken_text.empty() || !out_commands.empty();
+}
+
+bool TogetherClient::chat_reply(const std::vector<ChatMessage>& history,
+                                const std::string& active_user_name,
+                                const std::string& user_message,
+                                const std::string& preferred_lang,
+                                std::string& out_spoken_text,
+                                std::vector<std::string>& out_commands,
+                                std::string& out_lang,
+                                std::string& out_error) {
+    return chat_reply_streaming(history, active_user_name, "", user_message, preferred_lang,
+                                nullptr, out_spoken_text, out_commands, out_lang, out_error);
 }
 
 }  // namespace ninja_robot

@@ -91,6 +91,19 @@ private:
     bool try_fast_local_command(const std::string& text, std::string& out_ack);
     void push_transcript(const std::string& speaker, const std::string& text);
     void speak_blocking(const std::string& text, const std::string& lang_code = "");
+    std::string build_user_memory_summary(const std::string& user_name) const;
+    void load_profiles();
+    void save_profiles() const;
+    void record_turn_memory(const std::string& user_name, const std::string& u_msg,
+                            const std::string& a_msg, const std::string& lang);
+
+    struct PersonProfile {
+        std::string name;
+        std::string preferred_lang;
+        int visits = 0;
+        std::vector<std::string> facts;
+        std::vector<ChatMessage> recent_history;
+    };
 
     const RobotConfig& cfg_;
     AudioCapture& capture_;
@@ -113,6 +126,7 @@ private:
     std::chrono::steady_clock::time_point last_activity_;
     std::chrono::steady_clock::time_point last_face_seen_;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> last_greeted_;
+    std::unordered_map<std::string, PersonProfile> profiles_;
 
     std::vector<ChatMessage> history_;
     std::vector<TranscriptEntry> transcript_;

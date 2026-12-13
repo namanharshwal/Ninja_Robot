@@ -34,6 +34,7 @@ bool AudioPlayer::play_mp3_blocking(const std::vector<uint8_t>& mp3_data,
         return false;
     }
 
+    mpg123_param(mh, MPG123_ADD_FLAGS, MPG123_QUIET, 0);
     mpg123_open_feed(mh);
     mpg123_feed(mh, mp3_data.data(), mp3_data.size());
 
@@ -85,7 +86,7 @@ bool AudioPlayer::play_mp3_blocking(const std::vector<uint8_t>& mp3_data,
         if (snd_pcm_open(&pcm, dev.c_str(), SND_PCM_STREAM_PLAYBACK, 0) == 0) {
             if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
                                    static_cast<unsigned int>(channels), static_cast<unsigned int>(rate),
-                                   1, 80000) == 0) {
+                                   1, 40000) == 0) {
                 opened_dev = dev;
                 break;
             }

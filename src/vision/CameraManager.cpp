@@ -92,11 +92,7 @@ void CameraManager::capture_loop() {
             }
             if (cap_.isOpened()) {
                 logged_missing = false;
-                if (cfg_.camera_width <= 640 && cfg_.camera_height <= 480) {
-                    cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('Y', 'U', 'Y', 'V'));
-                } else {
-                    cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
-                }
+                cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
                 cap_.set(cv::CAP_PROP_FRAME_WIDTH, cfg_.camera_width);
                 cap_.set(cv::CAP_PROP_FRAME_HEIGHT, cfg_.camera_height);
                 cap_.set(cv::CAP_PROP_FPS, cfg_.camera_fps);

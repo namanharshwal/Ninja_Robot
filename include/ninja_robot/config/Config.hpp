@@ -14,15 +14,15 @@ struct RobotConfig {
     // Identity & AI
     std::string robot_name = "Anushka";
     std::vector<std::string> wake_aliases = {"anushka", "anu", "ninja", "robot"};
-    int silence_timeout_sec = 90;
-    int face_absence_timeout_sec = 25;
-    int face_greeting_cooldown_sec = 45;
+    int silence_timeout_sec = 120;
+    int face_absence_timeout_sec = 45;
+    int face_greeting_cooldown_sec = 120;
     bool wake_word_required_when_idle = false;
     std::string language_hint = "hi-IN";
 
     // Together AI & Edge TTS
     std::string together_api_key;
-    std::string together_chat_model = "deepseek-ai/DeepSeek-V4.1-Flash";
+    std::string together_chat_model = "Qwen/Qwen3.8-Flash";
     std::string together_stt_model = "openai/whisper-large-v3";
     std::string tts_voice = "hi-IN-SwaraNeural";
     std::string tts_voice_en = "en-IN-NeerjaExpressiveNeural";
@@ -65,7 +65,7 @@ struct RobotConfig {
     double tilt_center_deg = 90.0;
     double tilt_min_deg = 55.0;
     double tilt_max_deg = 125.0;
-    bool tilt_invert = false;
+    bool tilt_invert = true;
     double kp_pan = 82.0;
     double kd_pan = 6.5;
     double kp_tilt = 88.0;
@@ -118,7 +118,7 @@ struct RobotConfig {
     std::string audio_playback_device = "default";
     int sample_rate = 16000;
     double vad_rms_threshold = 0.018;
-    int vad_silence_ms = 950;
+    int vad_silence_ms = 420;
     int max_utterance_ms = 8500;
     std::string tts_cache_dir = "data/tts_cache";
 
