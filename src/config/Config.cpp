@@ -101,6 +101,7 @@ RobotConfig load_config(const std::string& project_root) {
                 cfg.silence_timeout_sec = r.value("silence_timeout_sec", cfg.silence_timeout_sec);
                 cfg.face_absence_timeout_sec = r.value("face_absence_timeout_sec", cfg.face_absence_timeout_sec);
                 cfg.face_greeting_cooldown_sec = r.value("face_greeting_cooldown_sec", cfg.face_greeting_cooldown_sec);
+                cfg.wake_word_required_when_idle = r.value("wake_word_required_when_idle", cfg.wake_word_required_when_idle);
                 cfg.language_hint = r.value("language_hint", cfg.language_hint);
             }
 

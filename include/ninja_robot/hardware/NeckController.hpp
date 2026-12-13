@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <thread>
 
@@ -37,22 +38,29 @@ public:
 
 private:
     void control_loop();
-    void apply_locked();
+    void apply_locked(bool force = false);
 
     PCA9685& pca_;
     const RobotConfig& cfg_;
     mutable std::mutex mu_;
+    std::condition_variable cv_;
 
     double pan_deg_;
     double tilt_deg_;
+    double last_hw_pan_ = -999.0;
+    double last_hw_tilt_ = -999.0;
     double target_err_x_ = 0.0;
     double target_err_y_ = 0.0;
-    double prev_err_x_ = 0.0;
-    double prev_err_y_ = 0.0;
+    double prev_frame_err_x_ = 0.0;
+    double prev_frame_err_y_ = 0.0;
+    double err_vx_ = 0.0;
+    double err_vy_ = 0.0;
     double vel_pan_ = 0.0;
     double vel_tilt_ = 0.0;
     bool target_visible_ = false;
+    bool new_measurement_ = false;
     std::chrono::steady_clock::time_point last_seen_;
+    std::chrono::steady_clock::time_point last_frame_time_;
 
     std::atomic<bool> running_{false};
     std::atomic<bool> auto_track_{true};

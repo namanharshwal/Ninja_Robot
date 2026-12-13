@@ -360,7 +360,7 @@ void ConversationManager::speak_blocking(const std::string& text, const std::str
         if (on_amp_) on_amp_(rms);
     });
     arms_.set_speaking_active(false);
-    std::this_thread::sleep_for(std::chrono::milliseconds(160));
+    std::this_thread::sleep_for(std::chrono::milliseconds(220));
     capture_.set_muted(false);
 
     {
@@ -409,8 +409,8 @@ void ConversationManager::worker_loop() {
         if (cur == RobotState::Idle) {
             std::string remainder;
             if (!match_wake_word(user_text, remainder)) {
-                if (!any_face_visible_.load()) {
-                    // Ignore ambient room speech when idle and no one is in front of the robot
+                if (cfg_.wake_word_required_when_idle && !any_face_visible_.load()) {
+                    // Ignore ambient room speech only when strict wake-word mode is enabled and no face is visible
                     continue;
                 }
                 remainder = user_text;

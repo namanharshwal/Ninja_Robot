@@ -114,15 +114,22 @@ FaceAnalysisResult FaceEngine::analyze(const cv::Mat& frame_bgr, bool run_recogn
         res.norm_err_y = (cy - frame_bgr.rows * 0.5) / (frame_bgr.rows * 0.5);
 
         if (run_recognition && recognizer_) {
-            cv::Mat aligned;
-            recognizer_->alignCrop(frame_bgr, faces_full.row(res.primary_index), aligned);
-            cv::Mat feat;
-            recognizer_->feature(aligned, feat);
-            auto [matched_name, sim] = match_embedding(feat);
-            if (!matched_name.empty()) {
-                primary.name = matched_name;
-                primary.similarity = sim;
-                res.recognized_name = matched_name;
+            bool has_db = false;
+            {
+                std::lock_guard<std::mutex> lock(db_mu_);
+                has_db = !db_.empty();
+            }
+            if (has_db) {
+                cv::Mat aligned;
+                recognizer_->alignCrop(frame_bgr, faces_full.row(res.primary_index), aligned);
+                cv::Mat feat;
+                recognizer_->feature(aligned, feat);
+                auto [matched_name, sim] = match_embedding(feat);
+                if (!matched_name.empty()) {
+                    primary.name = matched_name;
+                    primary.similarity = sim;
+                    res.recognized_name = matched_name;
+                }
             }
         }
     }

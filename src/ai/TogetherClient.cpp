@@ -21,16 +21,23 @@ bool is_whisper_hallucination(const std::string& text) {
     std::transform(low.begin(), low.end(), low.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     while (!low.empty() && (std::isspace(static_cast<unsigned char>(low.back())) ||
-                            low.back() == '.' || low.back() == '!')) {
+                            low.back() == '.' || low.back() == '!' ||
+                            low.back() == ',' || low.back() == '?')) {
         low.pop_back();
     }
     while (!low.empty() && std::isspace(static_cast<unsigned char>(low.front()))) {
         low.erase(low.begin());
     }
     if (low.size() <= 1) return true;
+    if ((low.front() == '*' && low.back() == '*') ||
+        (low.front() == '[' && low.back() == ']') ||
+        (low.front() == '(' && low.back() == ')')) {
+        return true;
+    }
     static const char* kNoisePhrases[] = {
         "thank you", "thanks for watching", "you", "bye", "mbc", "amara.org",
-        "subtitles by", "thank you for watching", "silence", "music"
+        "subtitles by", "thank you for watching", "silence", "music",
+        "mm", "mmm", "hmm", "hm", "uh", "um", "ah", "oh", "huh"
     };
     for (const char* p : kNoisePhrases) {
         if (low == p) return true;

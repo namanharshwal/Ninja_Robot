@@ -14,9 +14,10 @@ struct RobotConfig {
     // Identity & AI
     std::string robot_name = "Anushka";
     std::vector<std::string> wake_aliases = {"anushka", "anu", "ninja", "robot"};
-    int silence_timeout_sec = 30;
-    int face_absence_timeout_sec = 5;
+    int silence_timeout_sec = 90;
+    int face_absence_timeout_sec = 25;
     int face_greeting_cooldown_sec = 45;
+    bool wake_word_required_when_idle = false;
     std::string language_hint = "hi-IN";
 
     // Together AI & Edge TTS

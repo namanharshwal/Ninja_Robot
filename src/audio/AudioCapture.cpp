@@ -66,7 +66,24 @@ void AudioCapture::set_muted(bool muted) {
 }
 
 std::vector<uint8_t> AudioCapture::encode_wav(const std::vector<int16_t>& samples, int sample_rate) {
-    const uint32_t data_bytes = static_cast<uint32_t>(samples.size() * sizeof(int16_t));
+    int32_t max_abs = 0;
+    for (int16_t s : samples) {
+        const int32_t v = std::abs(static_cast<int32_t>(s));
+        if (v > max_abs) max_abs = v;
+    }
+    std::vector<int16_t> scaled;
+    const std::vector<int16_t>* src = &samples;
+    if (max_abs > 120 && max_abs < 12000) {
+        const double gain = std::min(6.0, 14000.0 / static_cast<double>(max_abs));
+        scaled.resize(samples.size());
+        for (size_t i = 0; i < samples.size(); ++i) {
+            scaled[i] = static_cast<int16_t>(
+                std::clamp(std::lround(static_cast<double>(samples[i]) * gain), -32767L, 32767L));
+        }
+        src = &scaled;
+    }
+
+    const uint32_t data_bytes = static_cast<uint32_t>(src->size() * sizeof(int16_t));
     const uint32_t riff_size = 36 + data_bytes;
     const uint16_t channels = 1;
     const uint16_t bits_per_sample = 16;
@@ -101,7 +118,7 @@ std::vector<uint8_t> AudioCapture::encode_wav(const std::vector<int16_t>& sample
     push_str("data");
     push_u32(data_bytes);
 
-    const uint8_t* raw = reinterpret_cast<const uint8_t*>(samples.data());
+    const uint8_t* raw = reinterpret_cast<const uint8_t*>(src->data());
     wav.insert(wav.end(), raw, raw + data_bytes);
     return wav;
 }
@@ -219,8 +236,8 @@ void AudioCapture::capture_loop() {
             continue;
         }
 
-        const double start_thresh = std::max(cfg_.vad_rms_threshold, noise_floor * 3.0);
-        const double cont_thresh = std::max(cfg_.vad_rms_threshold * 0.72, noise_floor * 1.8);
+        const double start_thresh = std::max(cfg_.vad_rms_threshold, noise_floor * 2.6);
+        const double cont_thresh = std::max(cfg_.vad_rms_threshold * 0.65, noise_floor * 1.6);
         const bool is_loud = in_speech ? (rms >= cont_thresh) : (rms >= start_thresh);
 
         if (!in_speech) {
@@ -275,8 +292,8 @@ void AudioCapture::capture_loop() {
                 }
 
                 const double avg_voiced = (voiced_chunks > 0) ? (sum_voiced_rms / voiced_chunks) : 0.0;
-                // Require at least 120ms of active speech + peak above threshold to trigger STT
-                if (voiced_chunks >= 6 && peak_rms >= start_thresh * 1.15 && on_utterance_) {
+                // Require at least 100ms of active speech + peak above threshold to trigger STT
+                if (voiced_chunks >= 5 && peak_rms >= start_thresh * 1.08 && on_utterance_) {
                     std::cout << "[AudioCapture] Speech captured (voiced=" << (voiced_chunks * 20)
                               << "ms, peak=" << peak_rms << ", avg=" << avg_voiced
                               << ", floor=" << noise_floor << ")\n";

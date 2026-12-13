@@ -249,8 +249,8 @@ int main(int argc, char* argv[]) {
             last_seq = seq;
             ++frame_idx;
 
-            // Run face recognition every 6 frames (~5 Hz), face detection every frame (~30 Hz)
-            const bool run_rec = (frame_idx % 6 == 0);
+            // Run face recognition every 12 frames when faces enrolled; face detection every frame (~30 Hz)
+            const bool run_rec = (frame_idx % 12 == 0);
             FaceAnalysisResult face_res = face_engine.analyze(frame, run_rec);
 
             neck.update_tracking(face_res.norm_err_x, face_res.norm_err_y, face_res.has_human);
@@ -286,7 +286,7 @@ int main(int argc, char* argv[]) {
             TelemetrySnapshot snap = build_snapshot();
 
             server.update_telemetry(snap);
-            if (frame_idx % 2 == 0) {
+            if (frame_idx % 3 == 0) {
                 server.update_preview_frame(vis);
             }
 
