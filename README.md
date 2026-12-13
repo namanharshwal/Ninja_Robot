@@ -23,8 +23,10 @@ Complete **C++17** robotics runtime + **Qt6 Dual/Single-Screen GUI** + **Native 
 3. **Full Hardware Abstraction (Current Bench + Complete Robot Build):**
    - **Active Now:** USB Camera (`/dev/video0`, MJPG 640×480), USB Mic, Speaker, `PCA9685` I2C 2-axis Neck (`CH0`, `CH1`).
    - **Ready for Full Robot Assembly:** `PCA9685` 4 Arm Servos (`CH2–CH5`), **`ZK-5AD` Dual-Channel 5A DC Motor Driver** driving **`2× GA25-370 DC 12V 60RPM` rear wheels + 1× front castor wheel** (`4`-pin PWM `D0..D3` via `libgpiod v2`), Front `HC-SR04` Ultrasonic obstacle auto-stop, `HC-05` Bluetooth SPP UART bridge (`/dev/serial0`), Dual-HDMI Face (`4"`) + Chest (`7"`) UI. Every unattached driver cleanly drops into standby/simulation mode so the robot runs flawlessly on the bench today.
-4. **Android Controller App (`android-app/`):**
-   - Connects via **`HC-05` Classic Bluetooth SPP** or **Wi-Fi (`:8080`)** for 360° virtual joystick driving, emergency stop, gestures, neck tracking, TTS speak, and live face enrollment.
+4. **Single Controller App — Autonomous + Manual Control:**
+   - **Unified Autonomous Engine (`AutonomousController`):** Toggle smoothly between **`AUTONOMOUS` mode** (hands-free face tracking, auto voice greeting, AI conversation, and optional **`Auto Patrol`** obstacle-avoiding roaming that pauses whenever a person appears or talks) and **`MANUAL` mode**.
+   - **Native Android App (`android-app/`):** Single 4-tab Kotlin app over **`HC-05` Classic Bluetooth SPP** OR **Wi-Fi (`:8080`)** with live camera preview, 360° joystick, `2ft`/`90°` step pad, autonomous/patrol toggles, AI voice Q&A + live transcript, arm gestures, neck control, and face enrollment/deletion.
+   - **Instant Mobile Web / PWA App (`http://<pi-ip>:8080/`):** Built directly into `ControlServer` (`web/index.html`) — open in Chrome on Android and tap **"Add to Home Screen"** for instant zero-compile single-app control over Wi-Fi!
 
 ---
 
@@ -54,13 +56,20 @@ bash scripts/test_hardware.sh
 
 ---
 
-## Building the Android App
-Open `android-app/` in **Android Studio** (or build via Gradle with Android SDK 34 + JDK 17):
+## Using the Single Controller App (Mobile PWA + Native Android App)
+
+### Option A — Instant Android Mobile App via Wi-Fi (Zero Compile Needed Today)
+Open Chrome on your Android phone (on the same Wi-Fi/hotspot as the Raspberry Pi) and visit:
+`http://<pi-ip>:8080/`  
+Tap Chrome menu **`⋮` → Add to Home screen** to install **Anushka Robot** directly as a full-screen single control app (`AUTONOMOUS` / `MANUAL`, `Auto Patrol`, live camera preview, 360° joystick, step moves, neck & arms, AI Q&A, face enrollment).
+
+### Option B — Native Android App (`android-app/`, Bluetooth HC-05 + Wi-Fi)
+Open `android-app/` in **Android Studio** (or build via Gradle on a PC/Mac with Android SDK 34 + JDK 17):
 ```bash
 cd android-app
 ./gradlew assembleDebug
 ```
-Pair the robot's **`HC-05`** module in Android Bluetooth Settings (default PIN `1234` or `0000`), open **Ninja Robot Controller**, tap **BT (HC-05)**, or switch to **Wi-Fi** with your Pi's IP (`http://<pi-ip>:8080`).
+Install the generated APK on your phone, pair **`HC-05`** in Android Bluetooth Settings (default PIN `1234` or `0000`), tap **BT HC-05**, or enter your Pi's IP and tap **Wi-Fi**.
 
 ---
 

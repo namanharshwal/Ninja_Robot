@@ -169,7 +169,21 @@ void BluetoothHC05::handle_line(const std::string& line) {
         on_cmd_(cmd);
     } else if (code == 'A') {
         cmd.type = "wake";
-        cmd.a = (payload == "1") ? 1.0 : 0.0;
+        cmd.a = (payload == "1" || payload == "true") ? 1.0 : 0.0;
+        on_cmd_(cmd);
+    } else if (code == 'U' || (line.rfind("AU:", 0) == 0)) {
+        const std::string p = (line.rfind("AU:", 0) == 0) ? line.substr(3) : payload;
+        cmd.type = "autonomous";
+        cmd.a = (p == "1" || p == "true") ? 1.0 : 0.0;
+        on_cmd_(cmd);
+    } else if (code == 'P' || (line.rfind("PA:", 0) == 0)) {
+        const std::string p = (line.rfind("PA:", 0) == 0) ? line.substr(3) : payload;
+        cmd.type = "patrol";
+        cmd.a = (p == "1" || p == "true") ? 1.0 : 0.0;
+        on_cmd_(cmd);
+    } else if (code == 'Q') {
+        cmd.type = "prompt";
+        cmd.text = payload;
         on_cmd_(cmd);
     }
 }

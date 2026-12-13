@@ -1,5 +1,7 @@
 package com.ninjarobot.controller
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -62,6 +64,29 @@ class WifiControlClient {
         }
     }
 
+    fun fetchSnapshot(onResult: (Bitmap?) -> Unit) {
+        executor.execute {
+            try {
+                val url = URL("$baseUrl/snapshot.jpg?t=${System.currentTimeMillis()}")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 1200
+                    readTimeout = 1500
+                }
+                if (conn.responseCode == 200) {
+                    val bmp = conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                    conn.disconnect()
+                    onResult(bmp)
+                } else {
+                    conn.disconnect()
+                    onResult(null)
+                }
+            } catch (_: Exception) {
+                onResult(null)
+            }
+        }
+    }
+
     fun enrollFace(name: String, onDone: (Boolean, String) -> Unit) {
         executor.execute {
             try {
@@ -83,6 +108,28 @@ class WifiControlClient {
                 onDone(ok, msg)
             } catch (ex: Exception) {
                 onDone(false, ex.message ?: "Error")
+            }
+        }
+    }
+
+    fun deleteFace(name: String, onDone: (Boolean) -> Unit) {
+        executor.execute {
+            try {
+                val url = URL("$baseUrl/api/faces/delete")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 2000
+                    readTimeout = 2000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                val payload = JSONObject().apply { put("name", name) }.toString()
+                OutputStreamWriter(conn.outputStream).use { it.write(payload) }
+                val ok = conn.responseCode in 200..299
+                conn.disconnect()
+                onDone(ok)
+            } catch (_: Exception) {
+                onDone(false)
             }
         }
     }

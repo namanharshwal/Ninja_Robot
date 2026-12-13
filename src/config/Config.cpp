@@ -235,6 +235,15 @@ RobotConfig load_config(const std::string& project_root) {
                 cfg.tts_cache_dir = au.value("tts_cache_dir", cfg.tts_cache_dir);
             }
 
+            if (j.contains("autonomous")) {
+                auto& au = j["autonomous"];
+                cfg.autonomous_default = au.value("autonomous_default", cfg.autonomous_default);
+                cfg.patrol_default = au.value("patrol_default", cfg.patrol_default);
+                cfg.patrol_speed = au.value("patrol_speed", cfg.patrol_speed);
+                cfg.patrol_avoid_cm = au.value("patrol_avoid_cm", cfg.patrol_avoid_cm);
+                cfg.patrol_turn_ms = au.value("patrol_turn_ms", cfg.patrol_turn_ms);
+            }
+
             if (j.contains("ui")) {
                 cfg.auto_dual_display = j["ui"].value("auto_dual_display", cfg.auto_dual_display);
                 cfg.http_port = j["ui"].value("http_port", cfg.http_port);

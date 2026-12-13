@@ -3,6 +3,8 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <netinet/in.h>
 #include <nlohmann/json.hpp>
@@ -184,6 +186,10 @@ void ControlServer::handle_client(int client_fd) {
             std::lock_guard<std::mutex> lock(data_mu_);
             s = snapshot_;
         }
+        nlohmann::json tr = nlohmann::json::array();
+        for (const auto& t : s.transcript) {
+            tr.push_back({{"speaker", t.speaker}, {"text", t.text}});
+        }
         nlohmann::json j = {
             {"robot_name", s.robot_name},
             {"state", s.state},
@@ -192,6 +198,9 @@ void ControlServer::handle_client(int client_fd) {
             {"pan_deg", s.pan_deg},
             {"tilt_deg", s.tilt_deg},
             {"auto_track", s.auto_track},
+            {"autonomous", s.autonomous_mode},
+            {"patrol", s.patrol_active},
+            {"autonomous_phase", s.autonomous_phase},
             {"distance_cm", s.distance_cm},
             {"obstacle", s.obstacle},
             {"left_speed", s.left_speed},
@@ -206,7 +215,8 @@ void ControlServer::handle_client(int client_fd) {
                 {"hc05", s.hc05_hw},
                 {"camera", s.camera_open}
             }},
-            {"enrolled_faces", s.enrolled_faces}
+            {"enrolled_faces", s.enrolled_faces},
+            {"transcript", tr}
         };
         send_http_response(client_fd, 200, "application/json", j.dump());
     } else if (method == "GET" && path == "/snapshot.jpg") {
@@ -263,8 +273,26 @@ void ControlServer::handle_client(int client_fd) {
         } catch (...) {
             send_http_response(client_fd, 400, "application/json", "{\"ok\":false}");
         }
+    } else if (method == "GET" && path == "/manifest.json") {
+        const std::string mf_path = resolve_path(cfg_.project_root, "web/manifest.json");
+        std::ifstream in(mf_path);
+        if (in.is_open()) {
+            std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            send_http_response(client_fd, 200, "application/manifest+json", content);
+        } else {
+            send_http_response(client_fd, 404, "text/plain", "{}");
+        }
+    } else if (method == "GET" && (path == "/" || path == "/index.html")) {
+        const std::string ui_path = resolve_path(cfg_.project_root, "web/index.html");
+        std::ifstream in(ui_path);
+        if (in.is_open()) {
+            std::string html((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            send_http_response(client_fd, 200, "text/html; charset=utf-8", html);
+        } else {
+            send_http_response(client_fd, 200, "text/plain", "NinjaRobot API Server");
+        }
     } else {
-        send_http_response(client_fd, 200, "text/plain", "NinjaRobot API Server");
+        send_http_response(client_fd, 404, "text/plain", "Not Found");
     }
 
     ::close(client_fd);

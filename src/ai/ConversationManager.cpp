@@ -219,7 +219,7 @@ void ConversationManager::on_face_observation(bool any_face_visible, const std::
         last_face_seen_ = now;
     }
 
-    if (!any_face_visible) return;
+    if (!any_face_visible || !autonomous_wakeup_.load()) return;
 
     const std::string key = recognized_name.empty() ? "__visitor__" : recognized_name;
     bool should_greet = false;
@@ -288,6 +288,7 @@ void ConversationManager::on_face_observation(bool any_face_visible, const std::
 }
 
 void ConversationManager::on_hand_gesture(const std::string& gesture_label) {
+    if (!autonomous_wakeup_.load() && gesture_label != "fist") return;
     if (gesture_label == "open_palm") {
         arms_.trigger_gesture(ArmGesture::Hello);
         if (state_.load() == RobotState::Idle) {

@@ -32,6 +32,7 @@ add_library(ninja_core STATIC
     src/hardware/ArmGestureController.cpp
     src/hardware/UltrasonicHCSR04.cpp
     src/hardware/MotorDriverL298N.cpp
+    src/hardware/AutonomousController.cpp
     src/hardware/BluetoothHC05.cpp
     src/vision/CameraManager.cpp
     src/vision/FaceEngine.cpp

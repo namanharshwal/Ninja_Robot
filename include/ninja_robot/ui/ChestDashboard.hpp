@@ -52,6 +52,8 @@ private:
     QSlider* pan_slider_ = nullptr;
     QSlider* tilt_slider_ = nullptr;
     QCheckBox* auto_track_cb_ = nullptr;
+    QCheckBox* autonomous_cb_ = nullptr;
+    QCheckBox* patrol_cb_ = nullptr;
     QCheckBox* tilt_invert_cb_ = nullptr;
 
     QLineEdit* enroll_name_edit_ = nullptr;

@@ -20,6 +20,7 @@
 #include "ninja_robot/audio/EdgeTTSClient.hpp"
 #include "ninja_robot/config/Config.hpp"
 #include "ninja_robot/hardware/ArmGestureController.hpp"
+#include "ninja_robot/hardware/AutonomousController.hpp"
 #include "ninja_robot/hardware/BluetoothHC05.hpp"
 #include "ninja_robot/hardware/MotorDriverL298N.hpp"
 #include "ninja_robot/hardware/NeckController.hpp"
@@ -75,6 +76,9 @@ int main(int argc, char* argv[]) {
     MotorDriverL298N base(cfg, ultrasonic);
     base.start();
 
+    AutonomousController autonomy(cfg, base, neck, ultrasonic);
+    autonomy.start();
+
     CameraManager camera(cfg);
     camera.start();
 
@@ -113,12 +117,25 @@ int main(int argc, char* argv[]) {
     mic.start();
     convo.start();
 
+    AutonomousController* autonomy_ptr = &autonomy;
+    convo.set_autonomous_wakeup(autonomy.is_autonomous());
+
     auto dispatch_remote_cmd = [&](const RemoteCommand& cmd) {
         if (cmd.type == "joystick") {
+            autonomy_ptr->notify_manual_override(false);
             base.drive_360(cmd.a, cmd.b);
         } else if (cmd.type == "stop") {
+            autonomy_ptr->set_patrol(false);
             base.emergency_stop();
             convo.stop_speaking();
+        } else if (cmd.type == "autonomous") {
+            const bool en = (cmd.a > 0.5);
+            autonomy_ptr->set_autonomous(en);
+            convo.set_autonomous_wakeup(en);
+        } else if (cmd.type == "patrol") {
+            const bool en = (cmd.a > 0.5);
+            autonomy_ptr->set_patrol(en);
+            if (en) convo.set_autonomous_wakeup(true);
         } else if (cmd.type == "gesture") {
             arms.trigger_gesture_by_name(cmd.text);
         } else if (cmd.type == "neck") {
@@ -131,6 +148,7 @@ int main(int argc, char* argv[]) {
         } else if (cmd.type == "test_neck") {
             neck.start_demo_sweep();
         } else if (cmd.type == "move") {
+            autonomy_ptr->notify_manual_override(false);
             if (cmd.text == "forward") base.command_move_forward();
             else if (cmd.text == "backward") base.command_move_backward();
             else if (cmd.text == "left") base.command_turn_left_90();
@@ -168,6 +186,9 @@ int main(int argc, char* argv[]) {
     ui_snap.robot_name = cfg.robot_name;
     ui_snap.state = robot_state_to_string(convo.state());
     ui_snap.auto_track = neck.is_auto_track();
+    ui_snap.autonomous_mode = autonomy.is_autonomous();
+    ui_snap.patrol_active = autonomy.is_patrol();
+    ui_snap.autonomous_phase = autonomy.phase();
     ui_snap.pca_hw = pca.is_hardware_active();
     ui_snap.motor_driver = (cfg.motor_driver_type == "l298n") ? "L298N" : "ZK-5AD";
     ui_snap.l298n_hw = base.is_hardware_active();
@@ -229,6 +250,16 @@ int main(int argc, char* argv[]) {
             snap.pan_deg = neck.pan_deg();
             snap.tilt_deg = neck.tilt_deg();
             snap.auto_track = neck.is_auto_track();
+            snap.autonomous_mode = autonomy.is_autonomous();
+            snap.patrol_active = autonomy.is_patrol();
+            snap.autonomous_phase = autonomy.phase();
+            {
+                const auto tr = convo.recent_transcript();
+                const size_t start_i = (tr.size() > 12) ? (tr.size() - 12) : 0;
+                for (size_t i = start_i; i < tr.size(); ++i) {
+                    snap.transcript.push_back({tr[i].speaker, tr[i].text});
+                }
+            }
             snap.distance_cm = ultrasonic.distance_cm();
             snap.obstacle = ultrasonic.obstacle_detected();
             snap.left_speed = base.left_speed();
@@ -272,6 +303,7 @@ int main(int argc, char* argv[]) {
 
             neck.update_tracking(face_res.norm_err_x, face_res.norm_err_y, face_res.has_human);
             convo.on_face_observation(face_res.has_human, face_res.recognized_name);
+            autonomy.update_context(face_res.has_human, convo.state());
 
             GestureResult gest_res;
             {
@@ -319,7 +351,9 @@ int main(int argc, char* argv[]) {
             const auto now = std::chrono::steady_clock::now();
             if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_bt_tel).count() >= 500) {
                 last_bt_tel = now;
-                bt.send_telemetry("D:" + std::to_string(static_cast<int>(snap.distance_cm)) +
+                bt.send_telemetry("AU:" + std::string(snap.autonomous_mode ? "1" : "0") +
+                                  ",PA:" + std::string(snap.patrol_active ? "1" : "0") +
+                                  ",D:" + std::to_string(static_cast<int>(snap.distance_cm)) +
                                   ",ST:" + snap.state + ",U:" + snap.active_user);
             }
             } catch (const std::exception& ex) {
@@ -433,6 +467,7 @@ int main(int argc, char* argv[]) {
     convo.stop();
     mic.stop();
     camera.stop();
+    autonomy.stop();
     base.stop();
     ultrasonic.stop();
     arms.stop();

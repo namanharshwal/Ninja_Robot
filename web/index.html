@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <meta name="theme-color" content="#00D4FF" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>Ninja Robot Controller</title>
+  <style>
+    :root { --bg:#0B1018; --card:#131C2B; --border:#23324A; --accent:#00D4FF; --ok:#00E676; --warn:#FFB300; --danger:#E53935; --txt:#EAF0F6; --muted:#8CA0B8; }
+    * { box-sizing:border-box; margin:0; padding:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; -webkit-tap-highlight-color:transparent; }
+    body { background:var(--bg); color:var(--txt); padding-bottom:68px; }
+    header { position:sticky; top:0; z-index:20; background:#0E1624F2; backdrop-filter:blur(8px); border-bottom:1px solid var(--border); padding:10px 12px; }
+    .top-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    .brand { font-size:16px; font-weight:700; color:var(--accent); }
+    .badge { font-size:11px; font-weight:700; padding:4px 9px; border-radius:999px; background:#1A283D; color:var(--accent); border:1px solid var(--border); }
+    .mode-bar { display:grid; grid-template-columns:1fr 1fr auto; gap:8px; margin-top:8px; }
+    button, input { font-size:14px; border-radius:8px; border:1px solid var(--border); outline:none; }
+    .btn { background:#1B283D; color:var(--txt); padding:10px 12px; font-weight:600; cursor:pointer; }
+    .btn:active { transform:scale(0.97); }
+    .btn.on { background:var(--accent); color:#05101A; border-color:var(--accent); }
+    .btn.patrol-on { background:var(--ok); color:#041A0E; border-color:var(--ok); }
+    .btn.stop { background:var(--danger); color:#FFF; border-color:#FF5252; font-weight:800; padding:10px 14px; }
+    .panel { display:none; padding:12px; max-width:720px; margin:0 auto; }
+    .panel.active { display:block; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:12px; margin-bottom:12px; }
+    .card h3 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin-bottom:8px; }
+    .cam-wrap { position:relative; background:#05080E; border-radius:10px; overflow:hidden; aspect-ratio:4/3; display:flex; align-items:center; justify-content:center; border:1px solid var(--border); }
+    #camImg { width:100%; height:100%; object-fit:contain; }
+    .cam-hud { position:absolute; top:8px; left:8px; right:8px; display:flex; justify-content:space-between; font-size:11px; pointer-events:none; }
+    .hud-pill { background:#050A12C8; padding:3px 8px; border-radius:6px; border:1px solid #2A3D58; }
+    .drive-split { display:grid; grid-template-columns:1fr; gap:12px; }
+    @media(min-width:520px){ .drive-split { grid-template-columns:1fr 1fr; align-items:center; } }
+    #joy { width:220px; height:220px; margin:0 auto; display:block; touch-action:none; }
+    .dpad { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+    .dpad button { padding:14px 6px; font-weight:700; }
+    .row { display:flex; gap:8px; align-items:center; }
+    .row > * { flex:1; }
+    input[type=text] { background:#0B121D; color:var(--txt); padding:10px 12px; width:100%; }
+    input[type=range] { width:100%; accent-color:var(--accent); }
+    .grid4 { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
+    .chat-log { max-height:240px; overflow-y:auto; background:#0A1019; border:1px solid var(--border); border-radius:8px; padding:10px; font-size:13px; line-height:1.45; }
+    .chat-line { margin-bottom:6px; }
+    .chat-line b { color:var(--accent); }
+    .hw-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; font-size:13px; }
+    .hw-item { background:#0D1522; padding:8px 10px; border-radius:8px; border:1px solid var(--border); display:flex; justify-content:space-between; }
+    .dot-ok { color:var(--ok); font-weight:700; }
+    .dot-sim { color:var(--warn); font-weight:700; }
+    .face-row { display:flex; justify-content:space-between; align-items:center; background:#0D1522; padding:8px 10px; border-radius:8px; margin-top:6px; border:1px solid var(--border); }
+    nav { position:fixed; bottom:0; left:0; right:0; background:#0E1624; border-top:1px solid var(--border); display:grid; grid-template-columns:repeat(4,1fr); height:58px; z-index:30; }
+    nav button { background:transparent; color:var(--muted); border:none; border-radius:0; font-size:12px; font-weight:600; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; }
+    nav button.active { color:var(--accent); border-top:2px solid var(--accent); background:#131E30; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="top-row">
+      <div class="brand" id="robotTitle">Anushka — Single Controller</div>
+      <div class="row" style="flex:0 0 auto; gap:6px;">
+        <span class="badge" id="distBadge">-- cm</span>
+        <span class="badge" id="stateBadge">OFFLINE</span>
+      </div>
+    </div>
+    <div class="mode-bar">
+      <button class="btn on" id="btnAuto" onclick="toggleAutonomous()">AUTONOMOUS: ON</button>
+      <button class="btn" id="btnPatrol" onclick="togglePatrol()">PATROL: OFF</button>
+      <button class="btn stop" onclick="cmd('stop')">STOP</button>
+    </div>
+  </header>
+
+  <section id="tab-drive" class="panel active">
+    <div class="card">
+      <div class="cam-wrap">
+        <img id="camImg" alt="Live Camera" />
+        <div class="cam-hud">
+          <span class="hud-pill" id="hudUser">Visitor</span>
+          <span class="hud-pill" id="hudPhase">Phase: standby</span>
+        </div>
+      </div>
+    </div>
+    <div class="card drive-split">
+      <div>
+        <h3>360° Smooth Joystick</h3>
+        <canvas id="joy" width="220" height="220"></canvas>
+      </div>
+      <div>
+        <h3>Step Drive (ZK-5AD GA25-370)</h3>
+        <div class="dpad">
+          <div></div><button class="btn" onclick="cmd('move',0,0,'forward')">▲ 2 ft</button><div></div>
+          <button class="btn" onclick="cmd('move',0,0,'left')">◀ 90°</button>
+          <button class="btn stop" onclick="cmd('stop')">■</button>
+          <button class="btn" onclick="cmd('move',0,0,'right')">▶ 90°</button>
+          <div></div><button class="btn" onclick="cmd('move',0,0,'backward')">▼ Back</button><div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-ai" class="panel">
+    <div class="card">
+      <h3>Voice AI State</h3>
+      <div class="row">
+        <button class="btn on" onclick="cmd('wake',1,0)">Wake AI Listening</button>
+        <button class="btn" onclick="cmd('wake',0,0)">Sleep AI</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Ask AI (Hindi / English)</h3>
+      <div class="row">
+        <input id="promptIn" type="text" placeholder="Ask Anushka anything..." onkeydown="if(event.key==='Enter')sendPrompt()" />
+        <button class="btn on" style="flex:0 0 auto" onclick="sendPrompt()">Ask</button>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <input id="speakIn" type="text" placeholder="Direct speak via Microsoft Voice..." onkeydown="if(event.key==='Enter')sendSpeak()" />
+        <button class="btn" style="flex:0 0 auto" onclick="sendSpeak()">Speak</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Live Transcript</h3>
+      <div class="chat-log" id="chatLog">Waiting for conversation...</div>
+    </div>
+  </section>
+
+  <section id="tab-servos" class="panel">
+    <div class="card">
+      <h3>Arm Gestures (PCA9685 CH2–CH5)</h3>
+      <div class="grid4">
+        <button class="btn" onclick="cmd('gesture',0,0,'hello')">Hello Wave</button>
+        <button class="btn" onclick="cmd('gesture',0,0,'namaste')">Namaste / Salute</button>
+        <button class="btn" onclick="cmd('gesture',0,0,'wow')">Wow Excited</button>
+        <button class="btn" onclick="cmd('gesture',0,0,'neutral')">Neutral Pose</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Neck Gimbal &amp; Face Tracking (CH0–CH1)</h3>
+      <div class="row" style="margin-bottom:10px;">
+        <button class="btn on" id="btnTrack" onclick="toggleTrack()">Auto Face Track: ON</button>
+        <button class="btn" onclick="cmd('test_neck')">4s Sweep Test</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">Pan (<span id="panVal">90</span>°)</div>
+      <input type="range" id="panSlider" min="35" max="145" value="90" oninput="slideNeck()" />
+      <div style="font-size:12px;color:var(--muted);margin:8px 0 4px;">Tilt (<span id="tiltVal">62</span>°)</div>
+      <input type="range" id="tiltSlider" min="35" max="95" value="62" oninput="slideNeck()" />
+      <div class="dpad" style="margin-top:10px;">
+        <div></div><button class="btn" onclick="nudgeNeck(0,-10)">▲</button><div></div>
+        <button class="btn" onclick="nudgeNeck(12,0)">◀</button>
+        <button class="btn" onclick="setNeck(90,62)">●</button>
+        <button class="btn" onclick="nudgeNeck(-12,0)">▶</button>
+        <div></div><button class="btn" onclick="nudgeNeck(0,10)">▼</button><div></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-faces" class="panel">
+    <div class="card">
+      <h3>Face Recognition Enrollment</h3>
+      <div class="row">
+        <input id="enrollIn" type="text" placeholder="Person Name (e.g. Rajkumar)" />
+        <button class="btn on" style="flex:0 0 auto" onclick="enrollFace()">Enroll</button>
+      </div>
+      <div id="enrollMsg" style="font-size:12px;color:var(--muted);margin-top:6px;">Look at head camera, then tap Enroll.</div>
+      <div id="faceList" style="margin-top:8px;"></div>
+    </div>
+    <div class="card">
+      <h3>Hardware &amp; System Readiness</h3>
+      <div class="hw-grid" id="hwGrid"></div>
+    </div>
+  </section>
+
+  <nav>
+    <button class="active" onclick="openTab('drive',this)">Drive &amp; Cam</button>
+    <button onclick="openTab('ai',this)">AI &amp; Voice</button>
+    <button onclick="openTab('servos',this)">Neck &amp; Arms</button>
+    <button onclick="openTab('faces',this)">Faces &amp; Sys</button>
+  </nav>
+
+<script>
+let st = { autonomous:true, patrol:false, auto_track:true, pan_deg:90, tilt_deg:62 };
+let lastJoySent = 0;
+
+function openTab(id, el) {
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+  document.getElementById('tab-' + id).classList.add('active');
+  el.classList.add('active');
+}
+
+async function cmd(type, a=0, b=0, text='') {
+  try {
+    await fetch('/api/command', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({type, a, b, text})
+    });
+  } catch(e) {}
+}
+
+function toggleAutonomous() { const nv = !st.autonomous; st.autonomous = nv; cmd('autonomous', nv?1:0); }
+function togglePatrol() { const nv = !st.patrol; st.patrol = nv; cmd('patrol', nv?1:0); }
+function toggleTrack() { const nv = !st.auto_track; st.auto_track = nv; cmd('track', nv?1:0); }
+function setNeck(p, t) { st.pan_deg=p; st.tilt_deg=t; cmd('neck', p, t); }
+function nudgeNeck(dp, dt) { setNeck(Math.max(35,Math.min(145,st.pan_deg+dp)), Math.max(35,Math.min(95,st.tilt_deg+dt))); }
+function slideNeck() {
+  const p = Number(document.getElementById('panSlider').value);
+  const t = Number(document.getElementById('tiltSlider').value);
+  document.getElementById('panVal').textContent = p;
+  document.getElementById('tiltVal').textContent = t;
+  setNeck(p, t);
+}
+
+function sendPrompt() {
+  const el = document.getElementById('promptIn');
+  const txt = el.value.trim(); if(!txt) return;
+  cmd('prompt', 0, 0, txt); el.value = '';
+}
+function sendSpeak() {
+  const el = document.getElementById('speakIn');
+  const txt = el.value.trim(); if(!txt) return;
+  cmd('speak', 0, 0, txt); el.value = '';
+}
+async function enrollFace() {
+  const el = document.getElementById('enrollIn');
+  const name = el.value.trim(); if(!name) return;
+  const r = await fetch('/api/faces/enroll', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})
+  });
+  const d = await r.json();
+  document.getElementById('enrollMsg').textContent = d.message || (d.ok ? 'Enrolled!' : 'Failed');
+  if(d.ok) el.value = '';
+}
+async function delFace(name) {
+  await fetch('/api/faces/delete', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})
+  });
+}
+
+// 360 Joystick
+const canvas = document.getElementById('joy');
+const ctx = canvas.getContext('2d');
+const cx=110, cy=110, maxR=84;
+let kx=cx, ky=cy, dragging=false;
+function drawJoy() {
+  ctx.clearRect(0,0,220,220);
+  ctx.beginPath(); ctx.arc(cx,cy,maxR,0,Math.PI*2); ctx.fillStyle='#182232'; ctx.fill();
+  ctx.lineWidth=4; ctx.strokeStyle='#00D4FF'; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx,cy-maxR); ctx.lineTo(cx,cy+maxR); ctx.moveTo(cx-maxR,cy); ctx.lineTo(cx+maxR,cy);
+  ctx.strokeStyle='#23344D'; ctx.lineWidth=1; ctx.stroke();
+  ctx.beginPath(); ctx.arc(kx,ky,28,0,Math.PI*2); ctx.fillStyle='#00A8E8'; ctx.fill();
+}
+function joyMove(clientX, clientY) {
+  const r = canvas.getBoundingClientRect();
+  let dx = clientX - r.left - cx, dy = clientY - r.top - cy;
+  const d = Math.hypot(dx, dy);
+  if(d > maxR) { dx = dx * maxR / d; dy = dy * maxR / d; }
+  kx = cx + dx; ky = cy + dy; drawJoy();
+  const now = performance.now();
+  if(now - lastJoySent > 50) {
+    lastJoySent = now;
+    cmd('joystick', Number((-dy/maxR).toFixed(2)), Number((dx/maxR).toFixed(2)));
+  }
+}
+canvas.addEventListener('pointerdown', e => { dragging=true; canvas.setPointerCapture(e.pointerId); joyMove(e.clientX,e.clientY); });
+canvas.addEventListener('pointermove', e => { if(dragging) joyMove(e.clientX,e.clientY); });
+function joyEnd() { dragging=false; kx=cx; ky=cy; drawJoy(); cmd('joystick',0,0); }
+canvas.addEventListener('pointerup', joyEnd);
+canvas.addEventListener('pointercancel', joyEnd);
+drawJoy();
+
+// Live status & camera refresh
+let loadingCam = false;
+setInterval(() => {
+  if(!document.getElementById('tab-drive').classList.contains('active') || loadingCam) return;
+  loadingCam = true;
+  const img = new Image();
+  img.onload = () => { document.getElementById('camImg').src = img.src; loadingCam = false; };
+  img.onerror = () => { loadingCam = false; };
+  img.src = '/snapshot.jpg?t=' + Date.now();
+}, 180);
+
+setInterval(async () => {
+  try {
+    const r = await fetch('/api/status');
+    const s = await r.json();
+    st = s;
+    document.getElementById('robotTitle').textContent = (s.robot_name || 'Anushka') + ' — Single Controller';
+    document.getElementById('stateBadge').textContent = s.state || 'IDLE';
+    document.getElementById('distBadge').textContent = Math.round(s.distance_cm) + ' cm' + (s.obstacle?' STOP':'');
+    document.getElementById('distBadge').style.color = s.obstacle ? '#FF5252' : '#00D4FF';
+    document.getElementById('hudUser').textContent = (s.active_user || 'Visitor') + ' | Gesture: ' + (s.hand_gesture || 'none');
+    document.getElementById('hudPhase').textContent = 'Mode: ' + (s.autonomous_phase || 'standby');
+
+    const ba = document.getElementById('btnAuto');
+    ba.textContent = s.autonomous ? 'AUTONOMOUS: ON' : 'MANUAL MODE';
+    ba.className = 'btn ' + (s.autonomous ? 'on' : '');
+    const bp = document.getElementById('btnPatrol');
+    bp.textContent = s.patrol ? 'PATROL: ACTIVE' : 'PATROL: OFF';
+    bp.className = 'btn ' + (s.patrol ? 'patrol-on' : '');
+    const bt = document.getElementById('btnTrack');
+    bt.textContent = 'Auto Face Track: ' + (s.auto_track ? 'ON' : 'OFF');
+    bt.className = 'btn ' + (s.auto_track ? 'on' : '');
+
+    if(document.activeElement.id !== 'panSlider') {
+      document.getElementById('panSlider').value = Math.round(s.pan_deg);
+      document.getElementById('panVal').textContent = Math.round(s.pan_deg);
+    }
+    if(document.activeElement.id !== 'tiltSlider') {
+      document.getElementById('tiltSlider').value = Math.round(s.tilt_deg);
+      document.getElementById('tiltVal').textContent = Math.round(s.tilt_deg);
+    }
+
+    const hw = s.hardware || {};
+    const rows = [
+      ['PCA9685 Neck', hw.pca9685], [s.motor_driver||'ZK-5AD', hw.zk5ad],
+      ['HC-SR04', hw.ultrasonic], ['HC-05 BT', hw.hc05],
+      ['USB Cam', hw.camera], ['Patrol', s.patrol]
+    ];
+    document.getElementById('hwGrid').innerHTML = rows.map(([k,v]) =>
+      `<div class="hw-item"><span>${k}</span><span class="${v?'dot-ok':'dot-sim'}">${v?'READY':'STANDBY'}</span></div>`
+    ).join('');
+
+    const faces = s.enrolled_faces || [];
+    document.getElementById('faceList').innerHTML = faces.map(f =>
+      `<div class="face-row"><span>${f}</span><button class="btn" style="flex:0 0 auto;padding:5px 10px" onclick="delFace('${f}')">Delete</button></div>`
+    ).join('') || '<div style="font-size:12px;color:#8CA0B8;margin-top:6px;">No faces enrolled yet.</div>';
+
+    const tr = s.transcript || [];
+    if(tr.length) {
+      const logEl = document.getElementById('chatLog');
+      logEl.innerHTML = tr.map(t => `<div class="chat-line"><b>${t.speaker}:</b> ${t.text}</div>`).join('');
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  } catch(e) {
+    document.getElementById('stateBadge').textContent = 'OFFLINE';
+  }
+}, 500);
+</script>
+</body>
+</html>

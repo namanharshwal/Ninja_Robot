@@ -1,0 +1,9 @@
+{
+  "name": "Ninja Robot — Anushka Controller",
+  "short_name": "Anushka Robot",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B1018",
+  "theme_color": "#00D4FF",
+  "orientation": "portrait"
+}

@@ -109,6 +109,20 @@ void ChestDashboard::build_ui() {
     auto* ctrl_lay = new QHBoxLayout(tab_ctrl);
 
     auto* neck_col = new QVBoxLayout();
+    autonomous_cb_ = new QCheckBox("Autonomous Robot Mode (Auto Track + Voice AI)");
+    autonomous_cb_->setChecked(cfg_.autonomous_default);
+    connect(autonomous_cb_, &QCheckBox::toggled, this, [this](bool on) {
+        if (updating_sliders_) return;
+        emit_cmd("autonomous", on ? 1.0 : 0.0);
+    });
+
+    patrol_cb_ = new QCheckBox("Autonomous Roam / Patrol (Obstacle Avoidance)");
+    patrol_cb_->setChecked(cfg_.patrol_default);
+    connect(patrol_cb_, &QCheckBox::toggled, this, [this](bool on) {
+        if (updating_sliders_) return;
+        emit_cmd("patrol", on ? 1.0 : 0.0);
+    });
+
     auto_track_cb_ = new QCheckBox("Auto Face Tracking (PCA9685 Neck)");
     auto_track_cb_->setChecked(true);
     connect(auto_track_cb_, &QCheckBox::toggled, this, [this](bool on) {
@@ -148,6 +162,8 @@ void ChestDashboard::build_ui() {
         emit_cmd("test_neck");
     });
 
+    neck_col->addWidget(autonomous_cb_);
+    neck_col->addWidget(patrol_cb_);
     neck_col->addWidget(auto_track_cb_);
     neck_col->addWidget(tilt_invert_cb_);
     neck_col->addWidget(new QLabel("Neck Pan (Left / Right)"));
@@ -250,7 +266,9 @@ void ChestDashboard::update_frame_and_telemetry(const cv::Mat& annotated_bgr,
             cam_view_->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
     }
 
-    QString hw = QString("PCA9685: %1\n%2 Base: %3\nHC-SR04: %4\nHC-05 BT: %5\nCamera: %6\nPan/Tilt: %7° / %8°\nGesture: %9")
+    QString hw = QString("Mode: %1 (%2)\nPCA9685: %3\n%4 Base: %5\nHC-SR04: %6\nHC-05 BT: %7\nCamera: %8\nPan/Tilt: %9° / %10°\nGesture: %11")
+                     .arg(snap.autonomous_mode ? "AUTONOMOUS" : "MANUAL")
+                     .arg(QString::fromStdString(snap.autonomous_phase))
                      .arg(snap.pca_hw ? "Hardware" : "Simulated")
                      .arg(QString::fromStdString(snap.motor_driver.empty() ? "ZK-5AD" : snap.motor_driver))
                      .arg(snap.l298n_hw ? "Hardware" : "Simulated")
@@ -269,6 +287,8 @@ void ChestDashboard::update_frame_and_telemetry(const cv::Mat& annotated_bgr,
     ultrasonic_bar_->setValue(dist_i);
 
     updating_sliders_ = true;
+    autonomous_cb_->setChecked(snap.autonomous_mode);
+    patrol_cb_->setChecked(snap.patrol_active);
     auto_track_cb_->setChecked(snap.auto_track);
     pan_slider_->setValue(static_cast<int>(std::round(snap.pan_deg)));
     tilt_slider_->setValue(static_cast<int>(std::round(snap.tilt_deg)));

@@ -54,6 +54,8 @@ public:
     // Vision callbacks
     void on_face_observation(bool any_face_visible, const std::string& recognized_name);
     void on_hand_gesture(const std::string& gesture_label);
+    void set_autonomous_wakeup(bool enabled) { autonomous_wakeup_.store(enabled); }
+    bool is_autonomous_wakeup() const { return autonomous_wakeup_.load(); }
 
     // Audio / Remote triggers
     void submit_utterance_wav(std::vector<uint8_t> wav);
@@ -116,6 +118,7 @@ private:
 
     std::atomic<RobotState> state_{RobotState::Idle};
     std::atomic<bool> running_{false};
+    std::atomic<bool> autonomous_wakeup_{true};
     std::atomic<bool> face_triggered_session_{false};
     std::atomic<bool> any_face_visible_{false};
 

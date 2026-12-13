@@ -128,6 +128,13 @@ struct RobotConfig {
     int max_utterance_ms = 8500;
     std::string tts_cache_dir = "data/tts_cache";
 
+    // Autonomy & Obstacle-Avoidance Patrol
+    bool autonomous_default = true;
+    bool patrol_default = false;
+    double patrol_speed = 0.55;
+    double patrol_avoid_cm = 45.0;
+    int patrol_turn_ms = 720;
+
     // UI & Network
     bool auto_dual_display = true;
     int http_port = 8080;

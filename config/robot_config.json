@@ -108,6 +108,13 @@
     "max_utterance_ms": 8500,
     "tts_cache_dir": "data/tts_cache"
   },
+  "autonomous": {
+    "autonomous_default": true,
+    "patrol_default": false,
+    "patrol_speed": 0.55,
+    "patrol_avoid_cm": 45.0,
+    "patrol_turn_ms": 720
+  },
   "ui": {
     "auto_dual_display": true,
     "http_port": 8080

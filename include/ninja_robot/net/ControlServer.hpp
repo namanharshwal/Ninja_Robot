@@ -13,6 +13,11 @@
 
 namespace ninja_robot {
 
+struct RemoteTranscriptLine {
+    std::string speaker;
+    std::string text;
+};
+
 struct TelemetrySnapshot {
     std::string robot_name;
     std::string state;
@@ -21,6 +26,9 @@ struct TelemetrySnapshot {
     double pan_deg = 90.0;
     double tilt_deg = 90.0;
     bool auto_track = true;
+    bool autonomous_mode = true;
+    bool patrol_active = false;
+    std::string autonomous_phase = "standby";
     double distance_cm = 200.0;
     bool obstacle = false;
     double left_speed = 0.0;
@@ -33,6 +41,7 @@ struct TelemetrySnapshot {
     bool hc05_hw = false;
     bool camera_open = false;
     std::vector<std::string> enrolled_faces;
+    std::vector<RemoteTranscriptLine> transcript;
 };
 
 class ControlServer {
