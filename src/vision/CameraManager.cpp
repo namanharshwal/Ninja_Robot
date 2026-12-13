@@ -19,12 +19,19 @@ bool is_usb_capture_node(int idx) {
             return false;
         }
     }
+    // UVC cameras expose index=0 for video capture and index=1 for metadata
+    std::ifstream idx_f("/sys/class/video4linux/video" + std::to_string(idx) + "/index");
+    std::string v4l_idx;
+    if (std::getline(idx_f, v4l_idx) && !v4l_idx.empty() && v4l_idx[0] != '0') {
+        return false;
+    }
     return true;
 }
 
-int find_available_video_index(int preferred) {
-    if (is_usb_capture_node(preferred)) return preferred;
-    for (int idx = 0; idx <= 8; ++idx) {
+int find_available_video_index(int preferred, int start_offset = 0) {
+    if (start_offset == 0 && is_usb_capture_node(preferred)) return preferred;
+    for (int k = 0; k <= 8; ++k) {
+        const int idx = (start_offset + k) % 9;
         if (is_usb_capture_node(idx)) return idx;
     }
     return -1;
@@ -65,15 +72,17 @@ bool CameraManager::get_latest_frame(cv::Mat& out_bgr, uint64_t& out_seq) const 
 
 void CameraManager::capture_loop() {
     bool logged_missing = false;
+    int probe_offset = 0;
     while (running_.load()) {
         if (!cap_.isOpened()) {
-            const int vid_idx = find_available_video_index(cfg_.camera_index);
+            const int vid_idx = find_available_video_index(cfg_.camera_index, probe_offset);
             if (vid_idx < 0) {
                 camera_open_.store(false);
                 if (!logged_missing) {
                     std::cerr << "[Camera] Waiting for USB camera (/dev/video0..8)...\n";
                     logged_missing = true;
                 }
+                probe_offset = 0;
                 std::this_thread::sleep_for(std::chrono::milliseconds(800));
                 continue;
             }
@@ -98,6 +107,7 @@ void CameraManager::capture_loop() {
                           << cap_.get(cv::CAP_PROP_FRAME_HEIGHT) << ")\n";
             } else {
                 camera_open_.store(false);
+                probe_offset = (vid_idx + 1) % 9;
                 std::this_thread::sleep_for(std::chrono::milliseconds(800));
                 continue;
             }
@@ -115,6 +125,7 @@ void CameraManager::capture_loop() {
         if (!ok || frame.empty()) {
             camera_open_.store(false);
             cap_.release();
+            probe_offset = (probe_offset + 1) % 9;
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
             continue;
         }

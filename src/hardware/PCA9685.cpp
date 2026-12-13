@@ -164,11 +164,8 @@ void PCA9685::set_pwm(int channel, uint16_t on_tick, uint16_t off_tick) {
 void PCA9685::set_pulse_us(int channel, double pulse_us) {
     const double period_us = 1000000.0 / static_cast<double>(pwm_freq_hz_);
     const double ticks_f = (pulse_us / period_us) * 4096.0;
-    uint16_t width_ticks = static_cast<uint16_t>(std::clamp(std::lround(ticks_f), 0L, 4095L));
-    // Stagger PWM rising edge per channel (2.5ms offset) to eliminate shared 5V PSU current spikes
-    uint16_t on_tick = static_cast<uint16_t>((channel % 8) * 512);
-    uint16_t off_tick = static_cast<uint16_t>((on_tick + width_ticks) & 0x0FFF);
-    set_pwm(channel, on_tick, off_tick);
+    uint16_t ticks = static_cast<uint16_t>(std::clamp(std::lround(ticks_f), 0L, 4095L));
+    set_pwm(channel, 0, ticks);
 }
 
 void PCA9685::set_servo_angle(int channel, double angle_deg) {
