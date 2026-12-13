@@ -24,8 +24,8 @@
     "face_score_threshold": 0.72,
     "sface_cosine_threshold": 0.38,
     "gesture_interval_frames": 6,
-    "gesture_hold_frames": 4,
-    "gesture_cooldown_ms": 2200
+    "gesture_hold_frames": 5,
+    "gesture_cooldown_ms": 3800
   },
   "pca9685": {
     "i2c_device": "/dev/i2c-1",
@@ -77,17 +77,17 @@
       "right_elbow_max": 170.0
     }
   },
-  "base_l298n": {
+  "base_zk5ad": {
+    "driver_type": "zk5ad",
+    "chassis": "2x GA25-370 DC 12V 60RPM rear drive wheels + 1x front castor wheel",
     "gpio_chip": "/dev/gpiochip0",
-    "ena_pin": 12,
-    "in1_pin": 5,
-    "in2_pin": 6,
-    "enb_pin": 13,
-    "in3_pin": 20,
-    "in4_pin": 21,
-    "forward_2ft_ms": 1100,
-    "turn_90deg_ms": 580,
-    "default_speed": 0.72,
+    "d0_pin": 12,
+    "d1_pin": 5,
+    "d2_pin": 13,
+    "d3_pin": 6,
+    "forward_2ft_ms": 2600,
+    "turn_90deg_ms": 820,
+    "default_speed": 0.85,
     "deadman_timeout_ms": 600
   },
   "ultrasonic": {
@@ -104,7 +104,7 @@
   "audio": {
     "sample_rate": 16000,
     "vad_rms_threshold": 0.018,
-    "vad_silence_ms": 420,
+    "vad_silence_ms": 320,
     "max_utterance_ms": 8500,
     "tts_cache_dir": "data/tts_cache"
   },

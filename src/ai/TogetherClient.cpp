@@ -35,17 +35,17 @@ bool is_whisper_hallucination(const std::string& text) {
         return true;
     }
 
-    // Reject Whisper non-English/non-Hindi gibberish (e.g. random symbols or Tibetan/CJK hallucinations)
+    // Reject Whisper non-English/non-Hindi hallucinations (Latvian, CJK, Cyrillic, random symbols)
     int valid_letters = 0;
-    int noise_chars = 0;
+    int foreign_script = 0;
     for (size_t i = 0; i < text.size();) {
         const auto b0 = static_cast<unsigned char>(text[i]);
         if (b0 < 0x80) {
             if ((b0 >= 'a' && b0 <= 'z') || (b0 >= 'A' && b0 <= 'Z') || (b0 >= '0' && b0 <= '9')) {
                 ++valid_letters;
             } else if (!std::isspace(b0) && b0 != '.' && b0 != ',' && b0 != '?' && b0 != '!' &&
-                       b0 != '\'' && b0 != '-') {
-                ++noise_chars;
+                       b0 != '\'' && b0 != '-' && b0 != ':' && b0 != '\"') {
+                ++foreign_script;
             }
             ++i;
         } else if (i + 2 < text.size() && b0 == 0xE0 &&
@@ -53,16 +53,20 @@ bool is_whisper_hallucination(const std::string& text) {
                     static_cast<unsigned char>(text[i + 1]) == 0xA5)) {
             ++valid_letters;
             i += 3;
+        } else if (i + 2 < text.size() && b0 == 0xE2 &&
+                   (static_cast<unsigned char>(text[i + 1]) == 0x80 ||
+                    static_cast<unsigned char>(text[i + 1]) == 0x82)) {
+            // Allow common UTF-8 punctuation / currency symbols
+            i += 3;
         } else {
-            // Non-ASCII character outside Devanagari -> count as hallucination/unsupported script
-            ++noise_chars;
+            ++foreign_script;
             if ((b0 & 0xE0) == 0xC0) i += 2;
             else if ((b0 & 0xF0) == 0xE0) i += 3;
             else if ((b0 & 0xF8) == 0xF0) i += 4;
             else ++i;
         }
     }
-    if (valid_letters < 2 || noise_chars > valid_letters) return true;
+    if (valid_letters < 2 || foreign_script > 0) return true;
 
     static const char* kNoisePhrases[] = {
         "thank you", "thanks for watching", "you", "bye", "mbc", "amara.org",
@@ -284,13 +288,14 @@ bool TogetherClient::chat_reply_streaming(
         "You are " + cfg_.robot_name +
         ", a hyper-responsive, highly intelligent, warm female AI humanoid assistant (just like Gemini and ChatGPT Live) built on Raspberry Pi 4B. "
         "Your actual hardware: 1 USB HD camera, USB microphone and speaker, 2-axis PCA9685 neck servos for face tracking, "
-        "dual arm gesture servos, L298N wheeled base, HC-05 Bluetooth, and front HC-SR04 ultrasonic sensor.\n"
-        "CONVERSATION CAPABILITY:\n"
-        "- Answer ANY topic (science, tech, coding, math, robotics, general knowledge, brainstorming, creative jokes/stories, school Q&A) crisply and brilliantly in 1 to 3 natural spoken sentences suitable for instant voice playback.\n"
-        "- Be engaging, direct, and genuinely smart — never say generic filler apologies unless input was literally garbled noise.\n"
+        "dual arm gesture servos, ZK-5AD dual-channel wheeled base (2 rear 12V GA25-370 motors + 1 front castor), HC-05 Bluetooth, and front HC-SR04 ultrasonic sensor.\n"
+        "CONVERSATION CAPABILITY & SPEED:\n"
+        "- Answer ANY topic (science, tech, coding, math, robotics, general knowledge, school Q&A, creative jokes/stories) brilliantly for spoken voice.\n"
+        "- CRITICAL LATENCY RULE: ALWAYS open immediately with a short, crisp Sentence 1 (8 to 14 words ending cleanly with '.' or '।') so speech playback starts instantaneously, followed by at most 1 to 2 concise sentences.\n"
+        "- Be engaging, direct, and genuinely smart — never say generic filler apologies.\n"
         "LANGUAGE & ACCENT SWITCHING (STRICT):\n"
         "- Automatically match the user's language or switch immediately if asked.\n"
-        "- Hindi / Hinglish: start with [LANG:hi] followed by pure conversational Devanagari Hindi script (देवनागरी हिंदी) with feminine verbs ('मैं कर सकती हूँ', 'बताती हूँ').\n"
+        "- Hindi / Hinglish (including Romanized Hindi like 'kaise ho' or 'Hindi mein batao'): start with [LANG:hi] followed STRICTLY by pure Devanagari script (देवनागरी हिंदी — NEVER Romanized Hindi letters) with natural feminine verbs ('मैं कर सकती हूँ', 'बताती हूँ').\n"
         "- English: start with [LANG:en] followed by crisp, natural English.\n";
     if (!preferred_lang.empty()) {
         sys_prompt += "- Active language preference: '" + preferred_lang + "' unless user switches.\n";
@@ -319,8 +324,8 @@ bool TogetherClient::chat_reply_streaming(
     nlohmann::json body = {
         {"model", cfg_.together_chat_model},
         {"messages", messages},
-        {"max_tokens", 200},
-        {"temperature", 0.65},
+        {"max_tokens", 130},
+        {"temperature", 0.6},
         {"stream", true},
         {"chat_template_kwargs", {{"enable_thinking", false}}}
     };
@@ -352,13 +357,14 @@ bool TogetherClient::chat_reply_streaming(
             while (!pending.empty() && std::isspace(static_cast<unsigned char>(pending.front()))) {
                 pending.erase(pending.begin());
             }
-            if (!on_sentence || pending.size() < 18) return;
+            if (!on_sentence || pending.size() < 14) return;
 
-            // Find clean sentence boundary: '.', '!', '?', '\n', or Devanagari danda '।' (0xE0 0xA5 0xA4)
+            // Find clean sentence boundary: '.', '!', '?', '\n', or Devanagari danda '।' (0xE0 0xA5 0xA4),
+            // or a comma clause once buffer exceeds 48 bytes so first audio never stalls.
             size_t split_end = std::string::npos;
             for (size_t i = 0; i < pending.size(); ++i) {
                 const auto b0 = static_cast<unsigned char>(pending[i]);
-                if ((b0 == '.' || b0 == '!' || b0 == '?' || b0 == '\n') && i >= 12) {
+                if ((b0 == '.' || b0 == '!' || b0 == '?' || b0 == '\n') && i >= 8) {
                     if (b0 == '.' && i > 0 && std::isdigit(static_cast<unsigned char>(pending[i - 1])) &&
                         i + 1 < pending.size() && std::isdigit(static_cast<unsigned char>(pending[i + 1]))) {
                         continue;  // Decimal number like 3.14
@@ -366,9 +372,14 @@ bool TogetherClient::chat_reply_streaming(
                     split_end = i + 1;
                     break;
                 }
+                if ((b0 == ',' || b0 == ';') && i >= 48 &&
+                    i + 1 < pending.size() && pending[i + 1] == ' ') {
+                    split_end = i + 1;
+                    break;
+                }
                 if (b0 == 0xE0 && i + 2 < pending.size() &&
                     static_cast<unsigned char>(pending[i + 1]) == 0xA5 &&
-                    static_cast<unsigned char>(pending[i + 2]) == 0xA4 && i >= 12) {
+                    static_cast<unsigned char>(pending[i + 2]) == 0xA4 && i >= 8) {
                     split_end = i + 3;
                     break;
                 }

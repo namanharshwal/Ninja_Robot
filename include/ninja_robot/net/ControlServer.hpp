@@ -26,6 +26,7 @@ struct TelemetrySnapshot {
     double left_speed = 0.0;
     double right_speed = 0.0;
     std::string motion_state = "stopped";
+    std::string motor_driver = "ZK-5AD";
     bool pca_hw = false;
     bool l298n_hw = false;
     bool hcsr04_hw = false;

@@ -227,10 +227,12 @@ void ConversationManager::on_face_observation(bool any_face_visible, const std::
     {
         std::lock_guard<std::mutex> lock(state_mu_);
         auto it = last_greeted_.find(key);
+        const long min_cooldown = recognized_name.empty()
+                                      ? std::max<long>(240, cfg_.face_greeting_cooldown_sec)
+                                      : static_cast<long>(cfg_.face_greeting_cooldown_sec);
         const bool cooled_down =
             (it == last_greeted_.end()) ||
-            (std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count() >=
-             cfg_.face_greeting_cooldown_sec);
+            (std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count() >= min_cooldown);
         const bool first_or_new_arrival = !was_visible || !recognized_name.empty() || it == last_greeted_.end();
 
         if (state_.load() == RobotState::Idle && cooled_down && first_or_new_arrival) {
@@ -311,8 +313,14 @@ void ConversationManager::on_hand_gesture(const std::string& gesture_label) {
 }
 
 void ConversationManager::submit_utterance_wav(std::vector<uint8_t> wav) {
+    {
+        std::lock_guard<std::mutex> sl(state_mu_);
+        const auto now = std::chrono::steady_clock::now();
+        last_activity_ = now;
+        last_face_seen_ = now;
+    }
     std::lock_guard<std::mutex> lock(q_mu_);
-    while (queue_.size() >= 2) queue_.pop_front();
+    while (queue_.size() >= 4) queue_.pop_front();
     TaskItem item;
     item.kind = TaskItem::Kind::UtteranceWav;
     item.wav = std::move(wav);
@@ -387,8 +395,19 @@ bool ConversationManager::match_wake_word(const std::string& text, std::string& 
     return false;
 }
 
-bool ConversationManager::try_fast_local_command(const std::string& text, std::string& out_ack) {
+bool ConversationManager::try_fast_local_command(const std::string& text, std::string& out_ack,
+                                                 std::string& out_lang) {
     const std::string low = to_lower_ascii(text);
+    std::string clean_low = low;
+    while (!clean_low.empty() &&
+           (std::isspace(static_cast<unsigned char>(clean_low.back())) ||
+            clean_low.back() == '.' || clean_low.back() == '!' ||
+            clean_low.back() == '?' || clean_low.back() == ',')) {
+        clean_low.pop_back();
+    }
+    while (!clean_low.empty() && std::isspace(static_cast<unsigned char>(clean_low.front()))) {
+        clean_low.erase(clean_low.begin());
+    }
 
     auto has_any = [&](std::initializer_list<const char*> keys) {
         for (const char* k : keys) {
@@ -399,32 +418,71 @@ bool ConversationManager::try_fast_local_command(const std::string& text, std::s
 
     if (has_any({"stop moving", "emergency stop", "ruk jao", "रुक जाओ"})) {
         base_.emergency_stop();
-        out_ack = (preferred_lang_ == "en") ? "Stopping right away." : "जी, मैं रुक गई हूँ।";
+        out_lang = (preferred_lang_ == "en") ? "en" : "hi";
+        out_ack = (out_lang == "en") ? "Stopping right away." : "जी, मैं रुक गई हूँ।";
         return true;
     }
     if (has_any({"move forward", "go forward", "aage chalo", "aage badho", "आगे चलो", "आगे बढ़ो"})) {
         base_.command_move_forward();
-        out_ack = (preferred_lang_ == "en") ? "Okay, moving forward." : "ठीक है, मैं आगे बढ़ रही हूँ।";
+        out_lang = (preferred_lang_ == "en") ? "en" : "hi";
+        out_ack = (out_lang == "en") ? "Okay, moving forward." : "ठीक है, मैं आगे बढ़ रही हूँ।";
         return true;
     }
     if (has_any({"move backward", "go back", "peeche jao", "piche jao", "पीछे जाओ"})) {
         base_.command_move_backward();
-        out_ack = (preferred_lang_ == "en") ? "Okay, moving backward." : "ठीक है, मैं पीछे जा रही हूँ।";
+        out_lang = (preferred_lang_ == "en") ? "en" : "hi";
+        out_ack = (out_lang == "en") ? "Okay, moving backward." : "ठीक है, मैं पीछे जा रही हूँ।";
         return true;
     }
     if (has_any({"move left", "turn left", "baayein", "bayein", "लेफ्ट"})) {
         base_.command_turn_left_90();
-        out_ack = (preferred_lang_ == "en") ? "Turning left now." : "जी, मैं बाएँ मुड़ रही हूँ।";
+        out_lang = (preferred_lang_ == "en") ? "en" : "hi";
+        out_ack = (out_lang == "en") ? "Turning left now." : "जी, मैं बाएँ मुड़ रही हूँ।";
         return true;
     }
     if (has_any({"move right", "turn right", "daayein", "dayein", "राइट"})) {
         base_.command_turn_right_90();
-        out_ack = (preferred_lang_ == "en") ? "Turning right now." : "जी, मैं दाएँ मुड़ रही हूँ।";
+        out_lang = (preferred_lang_ == "en") ? "en" : "hi";
+        out_ack = (out_lang == "en") ? "Turning right now." : "जी, मैं दाएँ मुड़ रही हूँ।";
         return true;
     }
-    if (has_any({"namaste", "salute", "नमस्ते"})) {
+
+    // Zero-LLM ultra-fast replies ONLY for pure short greetings / identity checks (<= 26 bytes)
+    if (clean_low == "hi" || clean_low == "hello" || clean_low == "hey" ||
+        clean_low == "hi anushka" || clean_low == "hello anushka" || clean_low == "hey anushka") {
+        arms_.trigger_gesture(ArmGesture::Hello);
+        out_lang = "en";
+        out_ack = "Hello! Tell me how I can help you today?";
+        return true;
+    }
+    if (clean_low == "namaste" || clean_low == "namaskar" || text == "नमस्ते" || text == "नमस्ते।") {
         arms_.trigger_gesture(ArmGesture::Namaste);
-        out_ack = "नमस्ते! आपसे मिलकर बहुत खुशी हुई।";
+        out_lang = "hi";
+        out_ack = "नमस्ते! बताइए, मैं आपकी क्या मदद कर सकती हूँ?";
+        return true;
+    }
+    if (clean_low == "how are you" || clean_low == "how are you doing") {
+        out_lang = "en";
+        out_ack = "I'm doing great! What would you like to explore today?";
+        return true;
+    }
+    if (clean_low == "kaise ho" || clean_low == "kaisi ho" || clean_low == "aap kaise ho" ||
+        clean_low == "aap kaisi ho" || text == "कैसे हो" || text == "कैसी हो") {
+        out_lang = "hi";
+        out_ack = "मैं बिल्कुल ठीक हूँ! बताइए, आज क्या बात करें?";
+        return true;
+    }
+    if (clean_low == "who are you" || clean_low == "what is your name") {
+        arms_.trigger_gesture(ArmGesture::Hello);
+        out_lang = "en";
+        out_ack = "I am Anushka, your AI humanoid assistant.";
+        return true;
+    }
+    if (clean_low == "tum kaun ho" || clean_low == "aapka naam kya hai" ||
+        clean_low == "tumhara naam kya hai") {
+        arms_.trigger_gesture(ArmGesture::Hello);
+        out_lang = "hi";
+        out_ack = "मेरा नाम अनुष्का है, और मैं आपकी एआई रोबोट असिस्टेंट हूँ।";
         return true;
     }
     return false;
@@ -516,7 +574,7 @@ void ConversationManager::speak_blocking(const std::string& text, const std::str
         if (on_amp_) on_amp_(rms);
     });
     arms_.set_speaking_active(false);
-    std::this_thread::sleep_for(std::chrono::milliseconds(220));
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
     capture_.set_muted(false);
 
     {
@@ -529,9 +587,24 @@ void ConversationManager::speak_blocking(const std::string& text, const std::str
 }
 
 void ConversationManager::worker_loop() {
-    // Pre-warm Together AI HTTP/2 and Edge TTS DNS/TLS so first user reply is instant
-    tts_.warmup();
-    llm_.warmup();
+    // Pre-warm Together AI HTTP/2 and Edge TTS DNS/TLS in parallel so conversation loop opens instantly
+    std::thread warmup_thread([this]() {
+        tts_.warmup();
+        llm_.warmup();
+        auto pre_cache = [&](const std::string& phrase, const std::string& voice) {
+            if (!running_.load()) return;
+            std::vector<uint8_t> tmp;
+            std::string err;
+            (void)tts_.synthesize_mp3(phrase, tmp, err, true, voice);
+        };
+        pre_cache("Hello! Tell me how I can help you today?", cfg_.tts_voice_en);
+        pre_cache("नमस्ते! बताइए, मैं आपकी क्या मदद कर सकती हूँ?", cfg_.tts_voice);
+        pre_cache("I'm doing great! What would you like to explore today?", cfg_.tts_voice_en);
+        pre_cache("मैं बिल्कुल ठीक हूँ! बताइए, आज क्या बात करें?", cfg_.tts_voice);
+        pre_cache("I am Anushka, your AI humanoid assistant.", cfg_.tts_voice_en);
+        pre_cache("मेरा नाम अनुष्का है, और मैं आपकी एआई रोबोट असिस्टेंट हूँ।", cfg_.tts_voice);
+        pre_cache("हाँ जी, बोलिए! मैं " + cfg_.robot_name + " सुन रही हूँ।", cfg_.tts_voice);
+    });
 
     while (running_.load()) {
         TaskItem job;
@@ -604,8 +677,19 @@ void ConversationManager::worker_loop() {
         }
 
         std::string fast_ack;
-        if (try_fast_local_command(user_text, fast_ack)) {
-            speak_blocking(fast_ack);
+        std::string fast_lang;
+        if (try_fast_local_command(user_text, fast_ack, fast_lang)) {
+            speak_blocking(fast_ack, fast_lang);
+            {
+                std::lock_guard<std::mutex> lock(state_mu_);
+                preferred_lang_ = fast_lang;
+                history_.push_back({"user", user_text});
+                history_.push_back({"assistant", fast_ack});
+                while (history_.size() > 24) {
+                    history_.erase(history_.begin(), history_.begin() + 2);
+                }
+                last_activity_ = std::chrono::steady_clock::now();
+            }
             continue;
         }
 
@@ -696,7 +780,7 @@ void ConversationManager::worker_loop() {
             }
             arms_.set_speaking_active(false);
             if (first_spoken) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(160));
+                std::this_thread::sleep_for(std::chrono::milliseconds(120));
                 capture_.set_muted(false);
                 std::lock_guard<std::mutex> lock(state_mu_);
                 last_activity_ = std::chrono::steady_clock::now();
@@ -751,6 +835,7 @@ void ConversationManager::worker_loop() {
             set_state(RobotState::ActiveListening);
         }
     }
+    if (warmup_thread.joinable()) warmup_thread.join();
 }
 
 void ConversationManager::timer_loop() {

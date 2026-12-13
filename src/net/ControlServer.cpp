@@ -197,8 +197,10 @@ void ControlServer::handle_client(int client_fd) {
             {"left_speed", s.left_speed},
             {"right_speed", s.right_speed},
             {"motion_state", s.motion_state},
+            {"motor_driver", s.motor_driver},
             {"hardware", {
                 {"pca9685", s.pca_hw},
+                {"zk5ad", s.l298n_hw},
                 {"l298n", s.l298n_hw},
                 {"ultrasonic", s.hcsr04_hw},
                 {"hc05", s.hc05_hw},

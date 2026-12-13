@@ -88,7 +88,7 @@ private:
     void set_state(RobotState s, const std::string& user = "");
     void execute_commands(const std::vector<std::string>& cmds);
     bool match_wake_word(const std::string& text, std::string& out_remainder) const;
-    bool try_fast_local_command(const std::string& text, std::string& out_ack);
+    bool try_fast_local_command(const std::string& text, std::string& out_ack, std::string& out_lang);
     void push_transcript(const std::string& speaker, const std::string& text);
     void speak_blocking(const std::string& text, const std::string& lang_code = "");
     std::string build_user_memory_summary(const std::string& user_name) const;

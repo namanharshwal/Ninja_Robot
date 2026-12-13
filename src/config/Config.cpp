@@ -182,9 +182,16 @@ RobotConfig load_config(const std::string& project_root) {
                 }
             }
 
-            if (j.contains("base_l298n")) {
-                auto& b = j["base_l298n"];
+            auto parse_base_cfg = [&](const nlohmann::json& b) {
                 cfg.gpio_chip = b.value("gpio_chip", cfg.gpio_chip);
+                cfg.motor_driver_type = b.value("driver_type", cfg.motor_driver_type);
+                std::transform(cfg.motor_driver_type.begin(), cfg.motor_driver_type.end(),
+                               cfg.motor_driver_type.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                cfg.zk5ad_d0_pin = b.value("d0_pin", cfg.zk5ad_d0_pin);
+                cfg.zk5ad_d1_pin = b.value("d1_pin", cfg.zk5ad_d1_pin);
+                cfg.zk5ad_d2_pin = b.value("d2_pin", cfg.zk5ad_d2_pin);
+                cfg.zk5ad_d3_pin = b.value("d3_pin", cfg.zk5ad_d3_pin);
                 cfg.l298n_ena_pin = b.value("ena_pin", cfg.l298n_ena_pin);
                 cfg.l298n_in1_pin = b.value("in1_pin", cfg.l298n_in1_pin);
                 cfg.l298n_in2_pin = b.value("in2_pin", cfg.l298n_in2_pin);
@@ -195,6 +202,14 @@ RobotConfig load_config(const std::string& project_root) {
                 cfg.turn_90deg_ms = b.value("turn_90deg_ms", cfg.turn_90deg_ms);
                 cfg.base_default_speed = b.value("default_speed", cfg.base_default_speed);
                 cfg.deadman_timeout_ms = b.value("deadman_timeout_ms", cfg.deadman_timeout_ms);
+            };
+            if (j.contains("base_l298n")) {
+                cfg.motor_driver_type = "l298n";
+                parse_base_cfg(j["base_l298n"]);
+            }
+            if (j.contains("base_zk5ad")) {
+                cfg.motor_driver_type = "zk5ad";
+                parse_base_cfg(j["base_zk5ad"]);
             }
 
             if (j.contains("ultrasonic")) {

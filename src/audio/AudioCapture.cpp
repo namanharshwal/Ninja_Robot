@@ -251,15 +251,15 @@ void AudioCapture::capture_loop() {
             preroll.emplace_back(clean_chunk.begin(), clean_chunk.begin() + rc);
             if (preroll.size() > preroll_chunks) preroll.pop_front();
 
-            // Require 2 consecutive loud chunks (40ms sustained speech) to ignore impulsive clicks
-            if (onset_chunks >= 2) {
+            // Require 3 consecutive loud chunks (60ms sustained speech) to ignore impulsive clicks
+            if (onset_chunks >= 3) {
                 in_speech = true;
                 onset_chunks = 0;
                 speech_active_.store(true);
                 silent_chunks = 0;
                 speech_chunks = 0;
-                voiced_chunks = 2;
-                sum_voiced_rms = rms * 2.0;
+                voiced_chunks = 3;
+                sum_voiced_rms = rms * 3.0;
                 peak_rms = rms;
                 utterance.clear();
                 for (const auto& p : preroll) {
@@ -283,19 +283,19 @@ void AudioCapture::capture_loop() {
                 in_speech = false;
                 speech_active_.store(false);
 
-                // Trim excess trailing silence tail down to ~160ms
-                if (silent_chunks > 8) {
-                    const size_t trim_samples = static_cast<size_t>(silent_chunks - 8) * static_cast<size_t>(rc);
+                // Trim excess trailing silence tail down to ~100ms for snappy end-of-turn latency
+                if (silent_chunks > 5) {
+                    const size_t trim_samples = static_cast<size_t>(silent_chunks - 5) * static_cast<size_t>(rc);
                     if (utterance.size() > trim_samples) {
                         utterance.resize(utterance.size() - trim_samples);
                     }
                 }
 
                 const double avg_voiced = (voiced_chunks > 0) ? (sum_voiced_rms / voiced_chunks) : 0.0;
-                const double min_peak = std::max(0.028, start_thresh * 1.25);
-                const double min_avg = std::max(0.016, noise_floor * 2.5);
-                // Require at least 100ms of clear speech energy above room noise to trigger STT
-                if (voiced_chunks >= 5 && peak_rms >= min_peak && avg_voiced >= min_avg && on_utterance_) {
+                const double min_peak = std::max(0.028, start_thresh * 1.2);
+                const double min_avg = std::max(0.015, noise_floor * 2.3);
+                // Require at least 160ms of real speech above room noise so clicks/breaths never flood STT
+                if (voiced_chunks >= 8 && peak_rms >= min_peak && avg_voiced >= min_avg && on_utterance_) {
                     std::cout << "[AudioCapture] Speech captured (voiced=" << (voiced_chunks * 20)
                               << "ms, peak=" << peak_rms << ", avg=" << avg_voiced
                               << ", floor=" << noise_floor << ")\n";

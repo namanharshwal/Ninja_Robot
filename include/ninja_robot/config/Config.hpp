@@ -26,7 +26,7 @@ struct RobotConfig {
     std::string together_stt_model = "openai/whisper-large-v3";
     std::string tts_voice = "hi-IN-SwaraNeural";
     std::string tts_voice_en = "en-IN-NeerjaExpressiveNeural";
-    std::string tts_rate = "+0%";
+    std::string tts_rate = "+6%";
     std::string tts_pitch = "+0Hz";
 
     // Camera
@@ -45,8 +45,8 @@ struct RobotConfig {
     float face_score_threshold = 0.72f;
     float sface_cosine_threshold = 0.38f;
     int gesture_interval_frames = 3;
-    int gesture_hold_frames = 4;
-    int gesture_cooldown_ms = 2200;
+    int gesture_hold_frames = 5;
+    int gesture_cooldown_ms = 3800;
 
     // PCA9685
     std::string i2c_device = "/dev/i2c-1";
@@ -90,17 +90,23 @@ struct RobotConfig {
     ServoLimits right_shoulder_limits{20.0, 170.0};
     ServoLimits right_elbow_limits{60.0, 170.0};
 
-    // L298N Base Drive
+    // Base Motor Drive (ZK-5AD Dual-Channel 5A 4-pin PWM default, or L298N 6-pin)
+    // Driven by 2x rear GA25-370 DC 12V 60RPM geared motors + 1x front castor wheel
     std::string gpio_chip = "/dev/gpiochip0";
+    std::string motor_driver_type = "zk5ad";
+    unsigned int zk5ad_d0_pin = 12;   // Left Rear Motor Fwd PWM (Physical Pin 32)
+    unsigned int zk5ad_d1_pin = 5;    // Left Rear Motor Rev PWM (Physical Pin 29)
+    unsigned int zk5ad_d2_pin = 13;   // Right Rear Motor Fwd PWM (Physical Pin 33)
+    unsigned int zk5ad_d3_pin = 6;    // Right Rear Motor Rev PWM (Physical Pin 31)
     unsigned int l298n_ena_pin = 12;
     unsigned int l298n_in1_pin = 5;
     unsigned int l298n_in2_pin = 6;
     unsigned int l298n_enb_pin = 13;
     unsigned int l298n_in3_pin = 20;
     unsigned int l298n_in4_pin = 21;
-    int forward_2ft_ms = 1100;
-    int turn_90deg_ms = 580;
-    double base_default_speed = 0.72;
+    int forward_2ft_ms = 2600;
+    int turn_90deg_ms = 820;
+    double base_default_speed = 0.85;
     int deadman_timeout_ms = 600;
 
     // Ultrasonic HC-SR04
@@ -118,7 +124,7 @@ struct RobotConfig {
     std::string audio_playback_device = "default";
     int sample_rate = 16000;
     double vad_rms_threshold = 0.018;
-    int vad_silence_ms = 420;
+    int vad_silence_ms = 320;
     int max_utterance_ms = 8500;
     std::string tts_cache_dir = "data/tts_cache";
 

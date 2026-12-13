@@ -20,24 +20,32 @@ MotorDriverL298N::~MotorDriverL298N() {
 bool MotorDriverL298N::start() {
     if (running_.load()) return true;
 
+    const bool is_zk = (cfg_.motor_driver_type != "l298n");
     chip_ = gpiod_chip_open(cfg_.gpio_chip.c_str());
     if (!chip_) {
-        std::cerr << "[L298N] Cannot open " << cfg_.gpio_chip << "; running in SIMULATION mode\n";
+        std::cerr << "[" << (is_zk ? "ZK-5AD" : "L298N") << "] Cannot open " << cfg_.gpio_chip
+                  << "; running in SIMULATION mode\n";
         hardware_ready_.store(false);
     } else {
         auto* settings = gpiod_line_settings_new();
         gpiod_line_settings_set_direction(settings, GPIOD_LINE_DIRECTION_OUTPUT);
         gpiod_line_settings_set_output_value(settings, GPIOD_LINE_VALUE_INACTIVE);
 
-        unsigned int offsets[6] = {
-            cfg_.l298n_ena_pin, cfg_.l298n_in1_pin, cfg_.l298n_in2_pin,
-            cfg_.l298n_enb_pin, cfg_.l298n_in3_pin, cfg_.l298n_in4_pin};
-
         auto* lcfg = gpiod_line_config_new();
-        gpiod_line_config_add_line_settings(lcfg, offsets, 6, settings);
+        if (is_zk) {
+            unsigned int offsets[4] = {
+                cfg_.zk5ad_d0_pin, cfg_.zk5ad_d1_pin,
+                cfg_.zk5ad_d2_pin, cfg_.zk5ad_d3_pin};
+            gpiod_line_config_add_line_settings(lcfg, offsets, 4, settings);
+        } else {
+            unsigned int offsets[6] = {
+                cfg_.l298n_ena_pin, cfg_.l298n_in1_pin, cfg_.l298n_in2_pin,
+                cfg_.l298n_enb_pin, cfg_.l298n_in3_pin, cfg_.l298n_in4_pin};
+            gpiod_line_config_add_line_settings(lcfg, offsets, 6, settings);
+        }
 
         auto* rcfg = gpiod_request_config_new();
-        gpiod_request_config_set_consumer(rcfg, "ninja_l298n");
+        gpiod_request_config_set_consumer(rcfg, is_zk ? "ninja_zk5ad" : "ninja_l298n");
         motor_req_ = gpiod_chip_request_lines(chip_, rcfg, lcfg);
 
         gpiod_request_config_free(rcfg);
@@ -46,10 +54,18 @@ bool MotorDriverL298N::start() {
 
         if (motor_req_) {
             hardware_ready_.store(true);
-            std::cout << "[L298N] GPIO lines initialized (ENA=" << cfg_.l298n_ena_pin
-                      << ", ENB=" << cfg_.l298n_enb_pin << ")\n";
+            if (is_zk) {
+                std::cout << "[ZK-5AD] 4-pin PWM GPIO lines initialized (Left D0=GPIO" << cfg_.zk5ad_d0_pin
+                          << ", D1=GPIO" << cfg_.zk5ad_d1_pin
+                          << " | Right D2=GPIO" << cfg_.zk5ad_d2_pin
+                          << ", D3=GPIO" << cfg_.zk5ad_d3_pin << " | 2x GA25-370 12V 60RPM)\n";
+            } else {
+                std::cout << "[L298N] GPIO lines initialized (ENA=" << cfg_.l298n_ena_pin
+                          << ", ENB=" << cfg_.l298n_enb_pin << ")\n";
+            }
         } else {
-            std::cerr << "[L298N] GPIO request failed; running in SIMULATION mode\n";
+            std::cerr << "[" << (is_zk ? "ZK-5AD" : "L298N")
+                      << "] GPIO request failed; running in SIMULATION mode\n";
             gpiod_chip_close(chip_);
             chip_ = nullptr;
             hardware_ready_.store(false);
@@ -178,6 +194,15 @@ void MotorDriverL298N::apply_direction_pins(double left_s, double right_s) {
     const bool r_fwd = right_s > 0.05;
     const bool r_rev = right_s < -0.05;
 
+    if (cfg_.motor_driver_type != "l298n") {
+        // ZK-5AD: ensure inactive or opposing half-bridge pins are immediately LOW
+        if (!l_fwd) gpiod_line_request_set_value(motor_req_, cfg_.zk5ad_d0_pin, GPIOD_LINE_VALUE_INACTIVE);
+        if (!l_rev) gpiod_line_request_set_value(motor_req_, cfg_.zk5ad_d1_pin, GPIOD_LINE_VALUE_INACTIVE);
+        if (!r_fwd) gpiod_line_request_set_value(motor_req_, cfg_.zk5ad_d2_pin, GPIOD_LINE_VALUE_INACTIVE);
+        if (!r_rev) gpiod_line_request_set_value(motor_req_, cfg_.zk5ad_d3_pin, GPIOD_LINE_VALUE_INACTIVE);
+        return;
+    }
+
     gpiod_line_request_set_value(motor_req_, cfg_.l298n_in1_pin, val(l_fwd));
     gpiod_line_request_set_value(motor_req_, cfg_.l298n_in2_pin, val(l_rev));
     gpiod_line_request_set_value(motor_req_, cfg_.l298n_in3_pin, val(r_fwd));
@@ -232,10 +257,18 @@ void MotorDriverL298N::pwm_and_safety_loop() {
         if (hardware_ready_.load() && motor_req_) {
             const int l_thresh = static_cast<int>(std::round(std::abs(ls) * 20.0));
             const int r_thresh = static_cast<int>(std::round(std::abs(rs) * 20.0));
-            gpiod_line_request_set_value(motor_req_, cfg_.l298n_ena_pin,
-                                         (slice < l_thresh) ? GPIOD_LINE_VALUE_ACTIVE : GPIOD_LINE_VALUE_INACTIVE);
-            gpiod_line_request_set_value(motor_req_, cfg_.l298n_enb_pin,
-                                         (slice < r_thresh) ? GPIOD_LINE_VALUE_ACTIVE : GPIOD_LINE_VALUE_INACTIVE);
+            const auto l_pwm = (slice < l_thresh) ? GPIOD_LINE_VALUE_ACTIVE : GPIOD_LINE_VALUE_INACTIVE;
+            const auto r_pwm = (slice < r_thresh) ? GPIOD_LINE_VALUE_ACTIVE : GPIOD_LINE_VALUE_INACTIVE;
+
+            if (cfg_.motor_driver_type != "l298n") {
+                gpiod_line_request_set_value(motor_req_, cfg_.zk5ad_d0_pin, (ls > 0.05) ? l_pwm : GPIOD_LINE_VALUE_INACTIVE);
+                gpiod_line_request_set_value(motor_req_, cfg_.zk5ad_d1_pin, (ls < -0.05) ? l_pwm : GPIOD_LINE_VALUE_INACTIVE);
+                gpiod_line_request_set_value(motor_req_, cfg_.zk5ad_d2_pin, (rs > 0.05) ? r_pwm : GPIOD_LINE_VALUE_INACTIVE);
+                gpiod_line_request_set_value(motor_req_, cfg_.zk5ad_d3_pin, (rs < -0.05) ? r_pwm : GPIOD_LINE_VALUE_INACTIVE);
+            } else {
+                gpiod_line_request_set_value(motor_req_, cfg_.l298n_ena_pin, l_pwm);
+                gpiod_line_request_set_value(motor_req_, cfg_.l298n_enb_pin, r_pwm);
+            }
         }
 
         slice = (slice + 1) % 20;

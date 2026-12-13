@@ -135,7 +135,7 @@ std::vector<GestureEngine::PalmDet> GestureEngine::detect_palms(const cv::Mat& f
     for (int i = 0; i < 2016; ++i) {
         const float raw_s = std::clamp(scores.at<float>(i, 0), -40.0f, 40.0f);
         const float prob = 1.0f / (1.0f + std::exp(-raw_s));
-        if (prob < 0.60f) continue;
+        if (prob < 0.72f) continue;
 
         const cv::Point2f anchor = anchors_[static_cast<size_t>(i)];
         const float cx = boxes.at<float>(i, 0) / in_w;
@@ -147,6 +147,7 @@ std::vector<GestureEngine::PalmDet> GestureEngine::detect_palms(const cv::Mat& f
         const float y1 = (cy - h * 0.5f + anchor.y) * scale - bias_y;
         const float x2 = (cx + w * 0.5f + anchor.x) * scale - bias_x;
         const float y2 = (cy + h * 0.5f + anchor.y) * scale - bias_y;
+        if ((x2 - x1) < 28.0f || (y2 - y1) < 28.0f) continue;
 
         PalmDet det;
         det.bbox = cv::Rect2f(x1, y1, x2 - x1, y2 - y1);
@@ -163,7 +164,7 @@ std::vector<GestureEngine::PalmDet> GestureEngine::detect_palms(const cv::Mat& f
     }
 
     std::vector<int> keep;
-    cv::dnn::NMSBoxes(box_vec, score_vec, 0.60f, 0.30f, keep);
+    cv::dnn::NMSBoxes(box_vec, score_vec, 0.72f, 0.30f, keep);
     std::vector<PalmDet> final_dets;
     for (int idx : keep) {
         final_dets.push_back(candidates[static_cast<size_t>(idx)]);
@@ -273,7 +274,7 @@ bool GestureEngine::estimate_handpose(const cv::Mat& frame_bgr, const PalmDet& p
     if (outs.size() < 4) return false;
 
     out_conf = outs[1].reshape(1, 1).at<float>(0, 0);
-    if (out_conf < 0.72f) return false;
+    if (out_conf < 0.84f) return false;
 
     cv::Mat lm_mat = outs[0].reshape(1, 21);
     const float scale_fac = std::max((rot_br.x - rot_tl.x) / 224.0f,
@@ -340,7 +341,7 @@ HandGestureType GestureEngine::classify_landmarks(const std::vector<cv::Point2f>
     const int four_count = static_cast<int>(index) + static_cast<int>(middle) +
                            static_cast<int>(ring) + static_cast<int>(pinky);
 
-    if (four_count >= 4) {
+    if (four_count >= 4 && thumb && dist2d(wrist, pts[9]) > 35.0f) {
         return HandGestureType::OpenPalm;
     }
     if (index && middle && !ring && !pinky) {

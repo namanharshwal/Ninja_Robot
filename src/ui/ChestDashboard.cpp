@@ -250,8 +250,9 @@ void ChestDashboard::update_frame_and_telemetry(const cv::Mat& annotated_bgr,
             cam_view_->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
     }
 
-    QString hw = QString("PCA9685: %1\nL298N Base: %2\nHC-SR04: %3\nHC-05 BT: %4\nCamera: %5\nPan/Tilt: %6° / %7°\nGesture: %8")
+    QString hw = QString("PCA9685: %1\n%2 Base: %3\nHC-SR04: %4\nHC-05 BT: %5\nCamera: %6\nPan/Tilt: %7° / %8°\nGesture: %9")
                      .arg(snap.pca_hw ? "Hardware" : "Simulated")
+                     .arg(QString::fromStdString(snap.motor_driver.empty() ? "ZK-5AD" : snap.motor_driver))
                      .arg(snap.l298n_hw ? "Hardware" : "Simulated")
                      .arg(snap.hcsr04_hw ? "Hardware" : "Simulated")
                      .arg(snap.hc05_hw ? "Connected" : "Waiting UART")

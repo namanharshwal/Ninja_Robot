@@ -169,6 +169,7 @@ int main(int argc, char* argv[]) {
     ui_snap.state = robot_state_to_string(convo.state());
     ui_snap.auto_track = neck.is_auto_track();
     ui_snap.pca_hw = pca.is_hardware_active();
+    ui_snap.motor_driver = (cfg.motor_driver_type == "l298n") ? "L298N" : "ZK-5AD";
     ui_snap.l298n_hw = base.is_hardware_active();
     ui_snap.hcsr04_hw = ultrasonic.is_hardware_active();
     ui_snap.hc05_hw = bt.is_connected();
@@ -234,6 +235,7 @@ int main(int argc, char* argv[]) {
             snap.right_speed = base.right_speed();
             snap.motion_state = base.motion_state();
             snap.pca_hw = pca.is_hardware_active();
+            snap.motor_driver = (cfg.motor_driver_type == "l298n") ? "L298N" : "ZK-5AD";
             snap.l298n_hw = base.is_hardware_active();
             snap.hcsr04_hw = ultrasonic.is_hardware_active();
             snap.hc05_hw = bt.is_connected();

@@ -27,7 +27,7 @@ class MainActivity : AppCompatActivity() {
     private var useBluetooth = true
     private var lastJoystickSentMs = 0L
     private var neckPan = 90.0
-    private var neckTilt = 90.0
+    private var neckTilt = 62.0
 
     private lateinit var statusText: TextView
     private lateinit var telemetryText: TextView
@@ -101,7 +101,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnNeckUp).setOnClickListener { nudgeNeck(0.0, -10.0) }
         findViewById<Button>(R.id.btnNeckDown).setOnClickListener { nudgeNeck(0.0, 10.0) }
         findViewById<Button>(R.id.btnNeckCenter).setOnClickListener {
-            neckPan = 90.0; neckTilt = 90.0
+            neckPan = 90.0; neckTilt = 62.0
             sendCmd("neck", neckPan, neckTilt)
         }
 
@@ -140,7 +140,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun nudgeNeck(dp: Double, dt: Double) {
         neckPan = (neckPan + dp).coerceIn(35.0, 145.0)
-        neckTilt = (neckTilt + dt).coerceIn(55.0, 125.0)
+        neckTilt = (neckTilt + dt).coerceIn(35.0, 95.0)
         sendCmd("neck", neckPan, neckTilt)
     }
 
