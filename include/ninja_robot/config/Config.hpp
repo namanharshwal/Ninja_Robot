@@ -14,7 +14,7 @@ struct RobotConfig {
     // Identity & AI
     std::string robot_name = "Anushka";
     std::vector<std::string> wake_aliases = {"anushka", "anu", "ninja", "robot"};
-    int silence_timeout_sec = 120;
+    int silence_timeout_sec = 180;
     int face_absence_timeout_sec = 45;
     int face_greeting_cooldown_sec = 120;
     bool wake_word_required_when_idle = false;
@@ -26,7 +26,7 @@ struct RobotConfig {
     std::string together_stt_model = "openai/whisper-large-v3";
     std::string tts_voice = "hi-IN-SwaraNeural";
     std::string tts_voice_en = "en-IN-NeerjaExpressiveNeural";
-    std::string tts_rate = "+6%";
+    std::string tts_rate = "+0%";
     std::string tts_pitch = "+0Hz";
 
     // Camera
@@ -43,7 +43,7 @@ struct RobotConfig {
     std::string handpose_model = "models/handpose_estimation_mediapipe_2023feb.onnx";
     std::string faces_db_path = "data/faces/faces.json";
     float face_score_threshold = 0.72f;
-    float sface_cosine_threshold = 0.38f;
+    float sface_cosine_threshold = 0.34f;
     int gesture_interval_frames = 3;
     int gesture_hold_frames = 5;
     int gesture_cooldown_ms = 3800;
@@ -123,9 +123,9 @@ struct RobotConfig {
     std::string audio_capture_device = "auto";
     std::string audio_playback_device = "default";
     int sample_rate = 16000;
-    double vad_rms_threshold = 0.018;
-    int vad_silence_ms = 320;
-    int max_utterance_ms = 8500;
+    double vad_rms_threshold = 0.011;
+    int vad_silence_ms = 380;
+    int max_utterance_ms = 12000;
     std::string tts_cache_dir = "data/tts_cache";
 
     // Autonomy & Obstacle-Avoidance Patrol

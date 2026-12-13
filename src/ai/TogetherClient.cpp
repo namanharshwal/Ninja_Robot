@@ -269,6 +269,7 @@ bool TogetherClient::chat_reply_streaming(
     const std::vector<ChatMessage>& history,
     const std::string& active_user_name,
     const std::string& user_memory_facts,
+    const std::string& situation_context,
     const std::string& user_message,
     const std::string& preferred_lang,
     std::function<void(const std::string& sentence, const std::string& lang)> on_sentence,
@@ -286,22 +287,29 @@ bool TogetherClient::chat_reply_streaming(
 
     std::string sys_prompt =
         "You are " + cfg_.robot_name +
-        ", a hyper-responsive, highly intelligent, warm female AI humanoid assistant (just like Gemini and ChatGPT Live) built on Raspberry Pi 4B. "
-        "Your actual hardware: 1 USB HD camera, USB microphone and speaker, 2-axis PCA9685 neck servos for face tracking, "
-        "dual arm gesture servos, ZK-5AD dual-channel wheeled base (2 rear 12V GA25-370 motors + 1 front castor), HC-05 Bluetooth, and front HC-SR04 ultrasonic sensor.\n"
-        "CONVERSATION CAPABILITY & SPEED:\n"
-        "- Answer ANY topic (science, tech, coding, math, robotics, general knowledge, school Q&A, creative jokes/stories) brilliantly for spoken voice.\n"
-        "- CRITICAL LATENCY RULE: ALWAYS open immediately with a short, crisp Sentence 1 (8 to 14 words ending cleanly with '.' or '।') so speech playback starts instantaneously, followed by at most 1 to 2 concise sentences.\n"
-        "- Be engaging, direct, and genuinely smart — never say generic filler apologies.\n"
+        ", a deeply intelligent, warm, human-like female AI humanoid assistant (comparable to Gemini and ChatGPT Voice) built on Raspberry Pi 4B.\n"
+        "YOUR EMBODIED HARDWARE & CAPABILITIES:\n"
+        "- Head USB HD camera (YuNet + SFace face recognition, MediaPipe hand gestures), USB mic with noise cancellation, speaker, 2-axis PCA9685 neck servos, "
+        "dual arm gesture servos (Hello/Namaste/Wow/Neutral), ZK-5AD 2-wheel differential base (2 rear 12V GA25-370 motors + 1 front castor), front HC-SR04 ultrasonic obstacle sensor, and HC-05 Bluetooth.\n"
+        "ADAPTIVE HUMAN CONVERSATION (CRITICAL):\n"
+        "- Match answer depth naturally to what the user asks:\n"
+        "  * Short questions, casual banter, greetings, quick facts, or action commands -> crisp, warm 1 to 2 spoken sentences.\n"
+        "  * Explanations, teaching, stories, ideas, coding/science deep dives, or 'explain in detail / अच्छे से बताओ / detail mein' -> rich, logical, smooth 3 to 7 spoken sentences.\n"
+        "- Open immediately with a natural, complete Sentence 1 ending in '.' or '।' so voice starts smoothly in real time without hesitation.\n"
+        "- Write clean natural spoken prose ONLY (no markdown bullets, '*', '#', '-', emojis, or code blocks).\n"
+        "- Reason logically from your live situation context: check obstacle distance before moving forward, know whether patrol/tracking is active, and adapt politely.\n"
         "LANGUAGE & ACCENT SWITCHING (STRICT):\n"
-        "- Automatically match the user's language or switch immediately if asked.\n"
-        "- Hindi / Hinglish (including Romanized Hindi like 'kaise ho' or 'Hindi mein batao'): start with [LANG:hi] followed STRICTLY by pure Devanagari script (देवनागरी हिंदी — NEVER Romanized Hindi letters) with natural feminine verbs ('मैं कर सकती हूँ', 'बताती हूँ').\n"
-        "- English: start with [LANG:en] followed by crisp, natural English.\n";
+        "- Automatically match the user's language or switch immediately when asked.\n"
+        "- Hindi / Hinglish (including Romanized Hindi like 'kaise ho', 'apne baare mein batao', 'Hindi mein batao'): start with [LANG:hi] followed STRICTLY by pure natural Devanagari Hindi script (देवनागरी हिंदी — NEVER Romanized Hindi letters) with feminine verbs ('मैं कर सकती हूँ', 'बताती हूँ', 'समझाती हूँ').\n"
+        "- English: start with [LANG:en] followed by warm, articulate English.\n";
+    if (!situation_context.empty()) {
+        sys_prompt += "- Live robot telemetry & situation: " + situation_context + "\n";
+    }
     if (!preferred_lang.empty()) {
         sys_prompt += "- Active language preference: '" + preferred_lang + "' unless user switches.\n";
     }
     if (!active_user_name.empty()) {
-        sys_prompt += "- Current person in front of you (recognized by face): '" + active_user_name + "'. Keep them in mind, address them warmly by name when natural, and use saved context smoothly. ";
+        sys_prompt += "- Person currently in front of you (recognized by face): '" + active_user_name + "'. Address them warmly when natural and maintain conversation continuity. ";
         if (!user_memory_facts.empty()) {
             sys_prompt += "Saved profile & context for " + active_user_name + ": " + user_memory_facts + ". ";
         }
@@ -310,9 +318,11 @@ bool TogetherClient::chat_reply_streaming(
         sys_prompt += "- Unrecognized visitor: if they mention their name (e.g. 'My name is Naman', 'Mera naam Rahul hai', 'I am Priya'), greet them warmly by name and append [CMD:ENROLL:<AsciiFirstName>] at the very end. ";
     }
     sys_prompt +=
-        "Optional action tags ONLY when explicitly asked to move/gesture: "
+        "ROBOT TASK COMMANDS (append ONLY when user asks you to perform a physical/system action, NEVER mid-sentence): "
         "[CMD:MOVE_FORWARD], [CMD:MOVE_BACKWARD], [CMD:MOVE_LEFT], [CMD:MOVE_RIGHT], [CMD:STOP], "
-        "[CMD:GESTURE_HELLO], [CMD:GESTURE_NAMASTE], [CMD:GESTURE_WOW].";
+        "[CMD:START_PATROL], [CMD:STOP_PATROL], [CMD:AUTONOMOUS_ON], [CMD:MANUAL_MODE], "
+        "[CMD:AUTO_TRACK_ON], [CMD:AUTO_TRACK_OFF], [CMD:LOOK_LEFT], [CMD:LOOK_RIGHT], [CMD:LOOK_UP], [CMD:LOOK_DOWN], [CMD:CENTER_NECK], [CMD:TEST_NECK], "
+        "[CMD:GESTURE_HELLO], [CMD:GESTURE_NAMASTE], [CMD:GESTURE_WOW], [CMD:GESTURE_NEUTRAL], [CMD:SLEEP_MODE].";
 
     nlohmann::json messages = nlohmann::json::array();
     messages.push_back({{"role", "system"}, {"content", sys_prompt}});
@@ -324,8 +334,8 @@ bool TogetherClient::chat_reply_streaming(
     nlohmann::json body = {
         {"model", cfg_.together_chat_model},
         {"messages", messages},
-        {"max_tokens", 130},
-        {"temperature", 0.6},
+        {"max_tokens", 520},
+        {"temperature", 0.65},
         {"stream", true},
         {"chat_template_kwargs", {{"enable_thinking", false}}}
     };
@@ -492,7 +502,7 @@ bool TogetherClient::chat_reply(const std::vector<ChatMessage>& history,
                                 std::vector<std::string>& out_commands,
                                 std::string& out_lang,
                                 std::string& out_error) {
-    return chat_reply_streaming(history, active_user_name, "", user_message, preferred_lang,
+    return chat_reply_streaming(history, active_user_name, "", "", user_message, preferred_lang,
                                 nullptr, out_spoken_text, out_commands, out_lang, out_error);
 }
 

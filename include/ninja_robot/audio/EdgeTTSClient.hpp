@@ -48,6 +48,7 @@ private:
     const RobotConfig& cfg_;
     std::atomic<double> clock_skew_sec_{0.0};
     void* ssl_ctx_ = nullptr;
+    void* ssl_session_ = nullptr;
     std::mutex dns_mu_;
     std::vector<CachedEndpoint> cached_addrs_;
     std::chrono::steady_clock::time_point dns_cached_at_{};

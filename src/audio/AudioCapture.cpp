@@ -126,7 +126,7 @@ std::vector<uint8_t> AudioCapture::encode_wav(const std::vector<int16_t>& sample
 void AudioCapture::capture_loop() {
     const int rate = cfg_.sample_rate;
     const snd_pcm_uframes_t chunk_frames = static_cast<snd_pcm_uframes_t>(rate / 50);  // 20ms = 320 samples
-    const size_t preroll_chunks = 20;  // 400ms pre-roll
+    const size_t preroll_chunks = 18;  // 360ms pre-roll preserves initial consonants
     const int silence_limit_chunks = std::max(5, cfg_.vad_silence_ms / 20);
     const int max_chunks = std::max(50, cfg_.max_utterance_ms / 20);
 
@@ -152,7 +152,7 @@ void AudioCapture::capture_loop() {
         }
         logged_missing_mic = false;
         std::cout << "[AudioCapture] ALSA mic active on " << resolved_device_
-                  << " (" << rate << " Hz mono)\n";
+                  << " (" << rate << " Hz mono, DSP noise cancellation ON)\n";
         return true;
     };
 
@@ -162,16 +162,26 @@ void AudioCapture::capture_loop() {
     std::vector<int16_t> utterance;
     bool in_speech = false;
     int onset_chunks = 0;
+    int onset_miss = 0;
     int silent_chunks = 0;
     int speech_chunks = 0;
     int voiced_chunks = 0;
     double sum_voiced_rms = 0.0;
     double peak_rms = 0.0;
 
-    // 1st-order DC-blocking high-pass filter + adaptive room noise floor tracker
+    // 2-stage real-time DSP noise cancellation (@ 16 kHz):
+    // 1) High-pass @ ~180 Hz (kills servo hum, chassis vibration, DC rumble)
+    // 2) Low-pass @ ~3800 Hz (attenuates fan hiss & aliasing above voice formants)
+    // 3) Smooth noise-floor downward expander (suppresses ambient room hiss during speech gaps)
+    const double fs = static_cast<double>(rate);
+    constexpr double kPi = 3.14159265358979323846;
+    const double hp_alpha = std::exp(-2.0 * kPi * 180.0 / fs);
+    const double lp_alpha = 1.0 - std::exp(-2.0 * kPi * 3800.0 / fs);
     double hp_prev_x = 0.0;
     double hp_prev_y = 0.0;
-    double noise_floor = 0.025;
+    double lp_prev_y = 0.0;
+    double noise_floor = 0.008;
+    double expander_gain = 1.0;
     int calib_frames = 0;
 
     while (running_.load()) {
@@ -182,7 +192,9 @@ void AudioCapture::capture_loop() {
             }
             hp_prev_x = 0.0;
             hp_prev_y = 0.0;
-            noise_floor = 0.025;
+            lp_prev_y = 0.0;
+            noise_floor = 0.008;
+            expander_gain = 1.0;
             calib_frames = 0;
         }
 
@@ -202,18 +214,31 @@ void AudioCapture::capture_loop() {
         double sum_sq = 0.0;
         for (snd_pcm_sframes_t i = 0; i < rc; ++i) {
             const double x = static_cast<double>(chunk[static_cast<size_t>(i)]) / 32768.0;
-            const double y = x - hp_prev_x + 0.96 * hp_prev_y;
+            const double hp = hp_alpha * (hp_prev_y + x - hp_prev_x);
             hp_prev_x = x;
-            hp_prev_y = y;
-            sum_sq += y * y;
-            const long s_clamped = std::clamp(std::lround(y * 32768.0), -32768L, 32767L);
+            hp_prev_y = hp;
+            const double bp = lp_prev_y + lp_alpha * (hp - lp_prev_y);
+            lp_prev_y = bp;
+            sum_sq += bp * bp;
+            const long s_clamped = std::clamp(std::lround(bp * 32768.0), -32768L, 32767L);
             clean_chunk[static_cast<size_t>(i)] = static_cast<int16_t>(s_clamped);
         }
         const double rms = std::sqrt(sum_sq / static_cast<double>(rc));
 
+        // Soft noise suppression scaling applied to background-level chunks
+        const double target_gain = (rms < noise_floor * 1.45 && !in_speech) ? 0.35 : 1.0;
+        expander_gain = 0.70 * expander_gain + 0.30 * target_gain;
+        if (expander_gain < 0.98) {
+            for (snd_pcm_sframes_t i = 0; i < rc; ++i) {
+                clean_chunk[static_cast<size_t>(i)] = static_cast<int16_t>(
+                    std::lround(static_cast<double>(clean_chunk[static_cast<size_t>(i)]) * expander_gain));
+            }
+        }
+
         if (muted_.load()) {
             in_speech = false;
             onset_chunks = 0;
+            onset_miss = 0;
             voiced_chunks = 0;
             speech_chunks = 0;
             silent_chunks = 0;
@@ -227,39 +252,47 @@ void AudioCapture::capture_loop() {
         }
         current_rms_.store(rms);
 
-        // Initial 0.5s room noise floor calibration
-        if (calib_frames < 25) {
-            noise_floor = (calib_frames == 0) ? rms : (0.85 * noise_floor + 0.15 * rms);
+        // Initial 0.4s room noise floor calibration
+        if (calib_frames < 20) {
+            noise_floor = (calib_frames == 0) ? rms : (0.82 * noise_floor + 0.18 * rms);
+            noise_floor = std::clamp(noise_floor, 0.002, 0.025);
             ++calib_frames;
             preroll.emplace_back(clean_chunk.begin(), clean_chunk.begin() + rc);
             if (preroll.size() > preroll_chunks) preroll.pop_front();
             continue;
         }
 
-        const double start_thresh = std::max(cfg_.vad_rms_threshold, noise_floor * 2.6);
-        const double cont_thresh = std::max(cfg_.vad_rms_threshold * 0.65, noise_floor * 1.6);
+        const double start_thresh = std::max(cfg_.vad_rms_threshold, noise_floor * 2.05);
+        const double cont_thresh = std::max(cfg_.vad_rms_threshold * 0.65, noise_floor * 1.45);
         const bool is_loud = in_speech ? (rms >= cont_thresh) : (rms >= start_thresh);
 
         if (!in_speech) {
-            // Track slow ambient noise floor shifts when quiet
             if (rms < start_thresh) {
-                noise_floor = 0.96 * noise_floor + 0.04 * rms;
-                onset_chunks = 0;
+                noise_floor = std::clamp(0.96 * noise_floor + 0.04 * rms, 0.002, 0.025);
+                if (onset_chunks > 0) {
+                    ++onset_miss;
+                    if (onset_miss > 1) {
+                        onset_chunks = 0;
+                        onset_miss = 0;
+                    }
+                }
             } else {
                 ++onset_chunks;
+                onset_miss = 0;
             }
             preroll.emplace_back(clean_chunk.begin(), clean_chunk.begin() + rc);
             if (preroll.size() > preroll_chunks) preroll.pop_front();
 
-            // Require 3 consecutive loud chunks (60ms sustained speech) to ignore impulsive clicks
-            if (onset_chunks >= 3) {
+            // Require 2 loud frames (within <=3 frames) so normal conversational speech triggers reliably
+            if (onset_chunks >= 2) {
                 in_speech = true;
                 onset_chunks = 0;
+                onset_miss = 0;
                 speech_active_.store(true);
                 silent_chunks = 0;
                 speech_chunks = 0;
-                voiced_chunks = 3;
-                sum_voiced_rms = rms * 3.0;
+                voiced_chunks = 2;
+                sum_voiced_rms = rms * 2.0;
                 peak_rms = rms;
                 utterance.clear();
                 for (const auto& p : preroll) {
@@ -292,10 +325,10 @@ void AudioCapture::capture_loop() {
                 }
 
                 const double avg_voiced = (voiced_chunks > 0) ? (sum_voiced_rms / voiced_chunks) : 0.0;
-                const double min_peak = std::max(0.028, start_thresh * 1.2);
-                const double min_avg = std::max(0.015, noise_floor * 2.3);
-                // Require at least 160ms of real speech above room noise so clicks/breaths never flood STT
-                if (voiced_chunks >= 8 && peak_rms >= min_peak && avg_voiced >= min_avg && on_utterance_) {
+                const double min_peak = std::max(0.014, noise_floor * 2.0);
+                const double min_avg = std::max(0.009, noise_floor * 1.45);
+                // Capture natural conversational words (>=100ms voiced energy above room floor)
+                if (voiced_chunks >= 5 && peak_rms >= min_peak && avg_voiced >= min_avg && on_utterance_) {
                     std::cout << "[AudioCapture] Speech captured (voiced=" << (voiced_chunks * 20)
                               << "ms, peak=" << peak_rms << ", avg=" << avg_voiced
                               << ", floor=" << noise_floor << ")\n";

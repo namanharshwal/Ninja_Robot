@@ -75,6 +75,12 @@ public:
     void set_enroll_face_callback(std::function<std::pair<bool, std::string>(const std::string&)> cb) {
         on_enroll_face_ = std::move(cb);
     }
+    void set_action_callback(std::function<void(const std::string& type, double a, double b, const std::string& text)> cb) {
+        on_action_ = std::move(cb);
+    }
+    void set_situation_provider(std::function<std::string()> fn) {
+        situation_fn_ = std::move(fn);
+    }
 
 private:
     struct TaskItem {
@@ -128,6 +134,9 @@ private:
     bool awaiting_name_ = false;
     std::chrono::steady_clock::time_point last_activity_;
     std::chrono::steady_clock::time_point last_face_seen_;
+    std::chrono::steady_clock::time_point last_known_face_at_;
+    std::chrono::steady_clock::time_point unknown_face_since_{};
+    bool tracking_unknown_ = false;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> last_greeted_;
     std::unordered_map<std::string, PersonProfile> profiles_;
 
@@ -144,6 +153,8 @@ private:
     std::function<void(double)> on_amp_;
     std::function<void(RobotState, const std::string&)> on_state_;
     std::function<std::pair<bool, std::string>(const std::string&)> on_enroll_face_;
+    std::function<void(const std::string&, double, double, const std::string&)> on_action_;
+    std::function<std::string()> situation_fn_;
 };
 
 }  // namespace ninja_robot

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <mutex>
 #include <opencv2/objdetect.hpp>
 #include <opencv2/opencv.hpp>
@@ -60,6 +61,12 @@ private:
     mutable std::mutex db_mu_;
     std::vector<EnrolledFace> db_;
     bool ready_ = false;
+    bool prev_has_human_ = false;
+    std::string cached_name_;
+    float cached_sim_ = 0.0f;
+    cv::Rect cached_bbox_;
+    std::chrono::steady_clock::time_point cached_at_{};
+    std::chrono::steady_clock::time_point last_face_seen_at_{};
 };
 
 }  // namespace ninja_robot

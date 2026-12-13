@@ -65,11 +65,21 @@ FaceAnalysisResult FaceEngine::analyze(const cv::Mat& frame_bgr, bool run_recogn
         last_input_size_ = det_input.size();
     }
 
+    const auto now = std::chrono::steady_clock::now();
     cv::Mat faces_mat;
     detector_->detect(det_input, faces_mat);
     if (faces_mat.empty() || faces_mat.rows == 0) {
+        prev_has_human_ = false;
+        if (!cached_name_.empty() &&
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - last_face_seen_at_).count() > 1500) {
+            cached_name_.clear();
+            cached_sim_ = 0.0f;
+        }
         return res;
     }
+    last_face_seen_at_ = now;
+    const bool new_arrival = !prev_has_human_;
+    prev_has_human_ = true;
 
     // Scale coordinates back to full frame resolution for accurate SFace recognition & overlay
     cv::Mat faces_full = faces_mat.clone();
@@ -114,23 +124,40 @@ FaceAnalysisResult FaceEngine::analyze(const cv::Mat& frame_bgr, bool run_recogn
         res.norm_err_x = (cx - frame_bgr.cols * 0.5) / (frame_bgr.cols * 0.5);
         res.norm_err_y = (cy - frame_bgr.rows * 0.5) / (frame_bgr.rows * 0.5);
 
-        if (run_recognition && recognizer_) {
-            bool has_db = false;
-            {
-                std::lock_guard<std::mutex> lock(db_mu_);
-                has_db = !db_.empty();
+        bool has_db = false;
+        {
+            std::lock_guard<std::mutex> lock(db_mu_);
+            has_db = !db_.empty();
+        }
+        const bool need_rec = has_db && recognizer_ &&
+                              (run_recognition || new_arrival || cached_name_.empty());
+        if (need_rec) {
+            cv::Mat aligned;
+            recognizer_->alignCrop(frame_bgr, faces_full.row(res.primary_index), aligned);
+            cv::Mat feat;
+            recognizer_->feature(aligned, feat);
+            auto [matched_name, sim] = match_embedding(feat);
+            if (!matched_name.empty()) {
+                primary.name = matched_name;
+                primary.similarity = sim;
+                res.recognized_name = matched_name;
+                cached_name_ = matched_name;
+                cached_sim_ = sim;
+                cached_bbox_ = primary.bbox;
+                cached_at_ = now;
+            } else if (run_recognition) {
+                cached_name_.clear();
+                cached_sim_ = 0.0f;
             }
-            if (has_db) {
-                cv::Mat aligned;
-                recognizer_->alignCrop(frame_bgr, faces_full.row(res.primary_index), aligned);
-                cv::Mat feat;
-                recognizer_->feature(aligned, feat);
-                auto [matched_name, sim] = match_embedding(feat);
-                if (!matched_name.empty()) {
-                    primary.name = matched_name;
-                    primary.similarity = sim;
-                    res.recognized_name = matched_name;
-                }
+        } else if (!cached_name_.empty() &&
+                   std::chrono::duration_cast<std::chrono::milliseconds>(now - cached_at_).count() <= 2000) {
+            const int dx = (primary.bbox.x + primary.bbox.width / 2) - (cached_bbox_.x + cached_bbox_.width / 2);
+            const int dy = (primary.bbox.y + primary.bbox.height / 2) - (cached_bbox_.y + cached_bbox_.height / 2);
+            if (dx * dx + dy * dy <= 140 * 140) {
+                primary.name = cached_name_;
+                primary.similarity = cached_sim_;
+                res.recognized_name = cached_name_;
+                cached_bbox_ = primary.bbox;
             }
         }
     }
@@ -189,6 +216,15 @@ bool FaceEngine::enroll_face(const std::string& name, const cv::Mat& frame_bgr, 
         cv::Mat feat;
         recognizer_->feature(aligned, feat);
         feat_flat = feat.reshape(1, 1).clone();
+        cached_name_ = clean_name;
+        cached_sim_ = 1.0f;
+        cached_bbox_ = cv::Rect(
+            static_cast<int>(faces_mat.at<float>(best_row, 0)),
+            static_cast<int>(faces_mat.at<float>(best_row, 1)),
+            static_cast<int>(faces_mat.at<float>(best_row, 2)),
+            static_cast<int>(faces_mat.at<float>(best_row, 3)));
+        cached_at_ = std::chrono::steady_clock::now();
+        last_face_seen_at_ = cached_at_;
     }
 
     EnrolledFace entry;

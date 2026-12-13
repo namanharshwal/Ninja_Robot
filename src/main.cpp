@@ -163,6 +163,30 @@ int main(int argc, char* argv[]) {
         }
     };
 
+    convo.set_action_callback([&](const std::string& type, double a, double b, const std::string& text) {
+        RemoteCommand c;
+        c.type = type;
+        c.a = a;
+        c.b = b;
+        c.text = text;
+        dispatch_remote_cmd(c);
+    });
+    convo.set_situation_provider([&]() {
+        const auto faces = face_engine.list_enrolled_names();
+        std::string fstr;
+        for (size_t i = 0; i < faces.size(); ++i) {
+            if (i > 0) fstr += ", ";
+            fstr += faces[i];
+        }
+        return std::string("Mode=") + (autonomy.is_autonomous() ? "AUTONOMOUS" : "MANUAL") +
+               ", Patrol=" + (autonomy.is_patrol() ? "ON" : "OFF") +
+               " (" + autonomy.phase() + ")" +
+               ", AutoTrack=" + (neck.is_auto_track() ? "ON" : "OFF") +
+               ", FrontObstacleCm=" + std::to_string(static_cast<int>(ultrasonic.distance_cm())) +
+               (ultrasonic.obstacle_detected() ? " (BLOCKED)" : " (Clear)") +
+               ", EnrolledFaces=[" + (fstr.empty() ? "none" : fstr) + "]";
+    });
+
     BluetoothHC05 bt(cfg);
     bt.set_command_callback(dispatch_remote_cmd);
     bt.start();
@@ -297,8 +321,8 @@ int main(int argc, char* argv[]) {
             last_seq = seq;
             ++frame_idx;
 
-            // Run face recognition every 12 frames when faces enrolled; face detection every frame (~30 Hz)
-            const bool run_rec = (frame_idx % 12 == 0);
+            // Run face recognition every 4 frames (~130 ms) + instant first-frame match in FaceEngine
+            const bool run_rec = (frame_idx % 4 == 0);
             FaceAnalysisResult face_res = face_engine.analyze(frame, run_rec);
 
             neck.update_tracking(face_res.norm_err_x, face_res.norm_err_y, face_res.has_human);

@@ -326,11 +326,16 @@ EdgeTTSClient::EdgeTTSClient(const RobotConfig& cfg) : cfg_(cfg) {
     SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
     if (ctx) {
         SSL_CTX_set_default_verify_paths(ctx);
+        SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_CLIENT);
     }
     ssl_ctx_ = ctx;
 }
 
 EdgeTTSClient::~EdgeTTSClient() {
+    if (ssl_session_) {
+        SSL_SESSION_free(static_cast<SSL_SESSION*>(ssl_session_));
+        ssl_session_ = nullptr;
+    }
     if (ssl_ctx_) {
         SSL_CTX_free(static_cast<SSL_CTX*>(ssl_ctx_));
         ssl_ctx_ = nullptr;
@@ -340,7 +345,7 @@ EdgeTTSClient::~EdgeTTSClient() {
 void EdgeTTSClient::warmup() {
     std::lock_guard<std::mutex> lk(dns_mu_);
     addrinfo hints{};
-    hints.ai_family = AF_UNSPEC;
+    hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
     addrinfo* res = nullptr;
     if (getaddrinfo(kEdgeHost, "443", &hints, &res) == 0 && res) {
@@ -431,7 +436,7 @@ bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, const std::strin
             std::chrono::steady_clock::now() - dns_cached_at_).count();
         if (cached_addrs_.empty() || age > 300) {
             addrinfo hints{};
-            hints.ai_family = AF_UNSPEC;
+            hints.ai_family = AF_INET;
             hints.ai_socktype = SOCK_STREAM;
             addrinfo* res = nullptr;
             if (getaddrinfo(kEdgeHost, "443", &hints, &res) == 0 && res) {
@@ -458,11 +463,14 @@ bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, const std::strin
         return false;
     }
 
+    static std::atomic<size_t> rr_idx{0};
+    const size_t start_i = rr_idx.fetch_add(1) % addrs.size();
     int sock = -1;
-    for (const auto& ep : addrs) {
+    for (size_t k = 0; k < addrs.size(); ++k) {
+        const auto& ep = addrs[(start_i + k) % addrs.size()];
         sock = socket(ep.family, ep.socktype, ep.protocol);
         if (sock < 0) continue;
-        timeval tv{6, 0};
+        timeval tv{7, 0};
         setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
         int nd = 1;
@@ -492,12 +500,34 @@ bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, const std::strin
     SSL* ssl = SSL_new(ctx);
     SSL_set_tlsext_host_name(ssl, kEdgeHost);
     SSL_set_fd(ssl, sock);
+    {
+        std::lock_guard<std::mutex> lk(dns_mu_);
+        if (ssl_session_) {
+            SSL_set_session(ssl, static_cast<SSL_SESSION*>(ssl_session_));
+        }
+    }
 
     if (SSL_connect(ssl) <= 0) {
         SSL_free(ssl);
         close(sock);
+        {
+            std::lock_guard<std::mutex> lk(dns_mu_);
+            cached_addrs_.clear();
+            if (ssl_session_) {
+                SSL_SESSION_free(static_cast<SSL_SESSION*>(ssl_session_));
+                ssl_session_ = nullptr;
+            }
+        }
         out_error = "TLS handshake failed";
         return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(dns_mu_);
+        SSL_SESSION* fresh = SSL_get1_session(ssl);
+        if (fresh) {
+            if (ssl_session_) SSL_SESSION_free(static_cast<SSL_SESSION*>(ssl_session_));
+            ssl_session_ = fresh;
+        }
     }
 
     const std::string gec = generate_sec_ms_gec_v2(clock_skew_sec_.load());

@@ -30,6 +30,7 @@ public:
     bool chat_reply_streaming(const std::vector<ChatMessage>& history,
                               const std::string& active_user_name,
                               const std::string& user_memory_facts,
+                              const std::string& situation_context,
                               const std::string& user_message,
                               const std::string& preferred_lang,
                               std::function<void(const std::string& sentence, const std::string& lang)> on_sentence,

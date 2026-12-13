@@ -74,7 +74,8 @@ ConversationManager::ConversationManager(const RobotConfig& cfg,
       base_(base),
       neck_(neck),
       last_activity_(std::chrono::steady_clock::now()),
-      last_face_seen_(std::chrono::steady_clock::now()) {
+      last_face_seen_(std::chrono::steady_clock::now()),
+      last_known_face_at_(std::chrono::steady_clock::now() - std::chrono::seconds(30)) {
     load_profiles();
 }
 
@@ -217,6 +218,13 @@ void ConversationManager::on_face_observation(bool any_face_visible, const std::
     if (any_face_visible) {
         std::lock_guard<std::mutex> lock(state_mu_);
         last_face_seen_ = now;
+        if (!recognized_name.empty()) {
+            last_known_face_at_ = now;
+            tracking_unknown_ = false;
+        }
+    } else {
+        std::lock_guard<std::mutex> lock(state_mu_);
+        tracking_unknown_ = false;
     }
 
     if (!any_face_visible || !autonomous_wakeup_.load()) return;
@@ -226,9 +234,26 @@ void ConversationManager::on_face_observation(bool any_face_visible, const std::
     std::string greet_text;
     {
         std::lock_guard<std::mutex> lock(state_mu_);
+        if (recognized_name.empty()) {
+            // Do not mistake transient recognition drops of a known person for an unknown visitor
+            const long since_known_ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - last_known_face_at_).count();
+            if (since_known_ms < 6000) {
+                return;
+            }
+            if (!tracking_unknown_) {
+                tracking_unknown_ = true;
+                unknown_face_since_ = now;
+                return;
+            }
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(now - unknown_face_since_).count() < 700) {
+                return;
+            }
+        }
+
         auto it = last_greeted_.find(key);
         const long min_cooldown = recognized_name.empty()
-                                      ? std::max<long>(240, cfg_.face_greeting_cooldown_sec)
+                                      ? std::max<long>(300, cfg_.face_greeting_cooldown_sec)
                                       : static_cast<long>(cfg_.face_greeting_cooldown_sec);
         const bool cooled_down =
             (it == last_greeted_.end()) ||
@@ -473,33 +498,65 @@ bool ConversationManager::try_fast_local_command(const std::string& text, std::s
         out_ack = "मैं बिल्कुल ठीक हूँ! बताइए, आज क्या बात करें?";
         return true;
     }
-    if (clean_low == "who are you" || clean_low == "what is your name") {
-        arms_.trigger_gesture(ArmGesture::Hello);
-        out_lang = "en";
-        out_ack = "I am Anushka, your AI humanoid assistant.";
-        return true;
-    }
-    if (clean_low == "tum kaun ho" || clean_low == "aapka naam kya hai" ||
-        clean_low == "tumhara naam kya hai") {
-        arms_.trigger_gesture(ArmGesture::Hello);
-        out_lang = "hi";
-        out_ack = "मेरा नाम अनुष्का है, और मैं आपकी एआई रोबोट असिस्टेंट हूँ।";
-        return true;
-    }
     return false;
 }
 
 void ConversationManager::execute_commands(const std::vector<std::string>& cmds) {
     for (const auto& c : cmds) {
-        if (c == "MOVE_FORWARD") base_.command_move_forward();
-        else if (c == "MOVE_BACKWARD") base_.command_move_backward();
-        else if (c == "MOVE_LEFT") base_.command_turn_left_90();
-        else if (c == "MOVE_RIGHT") base_.command_turn_right_90();
-        else if (c == "STOP") base_.emergency_stop();
-        else if (c == "GESTURE_HELLO") arms_.trigger_gesture(ArmGesture::Hello);
-        else if (c == "GESTURE_NAMASTE") arms_.trigger_gesture(ArmGesture::Namaste);
-        else if (c == "GESTURE_WOW") arms_.trigger_gesture(ArmGesture::Wow);
-        else if (c.rfind("ENROLL:", 0) == 0 && on_enroll_face_) {
+        if (c == "MOVE_FORWARD") {
+            if (on_action_) on_action_("move", 0, 0, "forward");
+            else base_.command_move_forward();
+        } else if (c == "MOVE_BACKWARD") {
+            if (on_action_) on_action_("move", 0, 0, "backward");
+            else base_.command_move_backward();
+        } else if (c == "MOVE_LEFT") {
+            if (on_action_) on_action_("move", 0, 0, "left");
+            else base_.command_turn_left_90();
+        } else if (c == "MOVE_RIGHT") {
+            if (on_action_) on_action_("move", 0, 0, "right");
+            else base_.command_turn_right_90();
+        } else if (c == "STOP") {
+            if (on_action_) on_action_("stop", 0, 0, "");
+            else base_.emergency_stop();
+        } else if (c == "START_PATROL") {
+            if (on_action_) on_action_("patrol", 1.0, 0, "");
+        } else if (c == "STOP_PATROL") {
+            if (on_action_) on_action_("patrol", 0.0, 0, "");
+        } else if (c == "AUTONOMOUS_ON") {
+            if (on_action_) on_action_("autonomous", 1.0, 0, "");
+        } else if (c == "MANUAL_MODE") {
+            if (on_action_) on_action_("autonomous", 0.0, 0, "");
+        } else if (c == "AUTO_TRACK_ON") {
+            neck_.set_auto_track(true);
+        } else if (c == "AUTO_TRACK_OFF") {
+            neck_.set_auto_track(false);
+        } else if (c == "LOOK_LEFT") {
+            neck_.set_auto_track(false);
+            neck_.nudge(22.0, 0.0);
+        } else if (c == "LOOK_RIGHT") {
+            neck_.set_auto_track(false);
+            neck_.nudge(-22.0, 0.0);
+        } else if (c == "LOOK_UP") {
+            neck_.set_auto_track(false);
+            neck_.nudge(0.0, -14.0);
+        } else if (c == "LOOK_DOWN") {
+            neck_.set_auto_track(false);
+            neck_.nudge(0.0, 14.0);
+        } else if (c == "CENTER_NECK") {
+            neck_.center();
+        } else if (c == "TEST_NECK") {
+            neck_.start_demo_sweep();
+        } else if (c == "GESTURE_HELLO") {
+            arms_.trigger_gesture(ArmGesture::Hello);
+        } else if (c == "GESTURE_NAMASTE") {
+            arms_.trigger_gesture(ArmGesture::Namaste);
+        } else if (c == "GESTURE_WOW") {
+            arms_.trigger_gesture(ArmGesture::Wow);
+        } else if (c == "GESTURE_NEUTRAL") {
+            arms_.trigger_gesture(ArmGesture::Neutral);
+        } else if (c == "SLEEP_MODE") {
+            force_wake(false);
+        } else if (c.rfind("ENROLL:", 0) == 0 && on_enroll_face_) {
             std::string ename = c.substr(7);
             while (!ename.empty() && std::isspace(static_cast<unsigned char>(ename.front()))) {
                 ename.erase(ename.begin());
@@ -575,7 +632,7 @@ void ConversationManager::speak_blocking(const std::string& text, const std::str
         if (on_amp_) on_amp_(rms);
     });
     arms_.set_speaking_active(false);
-    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
     capture_.set_muted(false);
 
     {
@@ -735,15 +792,15 @@ void ConversationManager::worker_loop() {
                 }
 
                 std::vector<uint8_t> mp3;
+                const std::string v = pick_voice(cur.text, cur.lang);
                 if (has_prefetched) {
                     mp3 = prefetched_mp3.get();
                     has_prefetched = false;
-                } else {
+                }
+                if (mp3.empty()) {
                     std::string err;
-                    const std::string v = pick_voice(cur.text, cur.lang);
                     if (!tts_.synthesize_mp3(cur.text, mp3, err, true, v)) {
                         std::cerr << "[EdgeTTS] Synthesis failed: " << err << "\n";
-                        continue;
                     }
                 }
 
@@ -781,7 +838,7 @@ void ConversationManager::worker_loop() {
             }
             arms_.set_speaking_active(false);
             if (first_spoken) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                std::this_thread::sleep_for(std::chrono::milliseconds(80));
                 capture_.set_muted(false);
                 std::lock_guard<std::mutex> lock(state_mu_);
                 last_activity_ = std::chrono::steady_clock::now();
@@ -792,8 +849,9 @@ void ConversationManager::worker_loop() {
         std::vector<std::string> cmds;
         std::string reply_lang;
         std::string chat_err;
+        const std::string sit_ctx = situation_fn_ ? situation_fn_() : "";
         const bool chat_ok = llm_.chat_reply_streaming(
-            hist_copy, u_name, u_mem, user_text, pref_lang,
+            hist_copy, u_name, u_mem, sit_ctx, user_text, pref_lang,
             [&](const std::string& sent, const std::string& slang) {
                 std::lock_guard<std::mutex> lk(pipe_mu);
                 pipe_q.push_back({sent, slang});

@@ -2,9 +2,9 @@
   "robot": {
     "name": "Anushka",
     "wake_aliases": ["anushka", "anu", "ninja", "robot"],
-    "silence_timeout_sec": 120,
+    "silence_timeout_sec": 180,
     "face_absence_timeout_sec": 45,
-    "face_greeting_cooldown_sec": 120,
+    "face_greeting_cooldown_sec": 180,
     "wake_word_required_when_idle": false,
     "language_hint": "hi-IN"
   },
@@ -22,7 +22,7 @@
     "handpose_model": "models/handpose_estimation_mediapipe_2023feb.onnx",
     "faces_db_path": "data/faces/faces.json",
     "face_score_threshold": 0.72,
-    "sface_cosine_threshold": 0.38,
+    "sface_cosine_threshold": 0.34,
     "gesture_interval_frames": 6,
     "gesture_hold_frames": 5,
     "gesture_cooldown_ms": 3800
@@ -103,9 +103,9 @@
   },
   "audio": {
     "sample_rate": 16000,
-    "vad_rms_threshold": 0.018,
-    "vad_silence_ms": 320,
-    "max_utterance_ms": 8500,
+    "vad_rms_threshold": 0.011,
+    "vad_silence_ms": 380,
+    "max_utterance_ms": 12000,
     "tts_cache_dir": "data/tts_cache"
   },
   "autonomous": {

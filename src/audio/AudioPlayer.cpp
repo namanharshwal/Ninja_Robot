@@ -76,8 +76,8 @@ bool AudioPlayer::play_mp3_blocking(const std::vector<uint8_t>& mp3_data,
         cfg_.audio_playback_device != "default") {
         candidates.push_back(cfg_.audio_playback_device);
     }
-    candidates.push_back("plughw:CARD=Headphones,DEV=0");
     candidates.push_back("default");
+    candidates.push_back("plughw:CARD=Headphones,DEV=0");
     candidates.push_back("plughw:CARD=vc4hdmi0,DEV=0");
     candidates.push_back("plughw:CARD=vc4hdmi1,DEV=0");
 
@@ -86,13 +86,19 @@ bool AudioPlayer::play_mp3_blocking(const std::vector<uint8_t>& mp3_data,
         if (snd_pcm_open(&pcm, dev.c_str(), SND_PCM_STREAM_PLAYBACK, 0) == 0) {
             if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
                                    static_cast<unsigned int>(channels), static_cast<unsigned int>(rate),
-                                   1, 40000) == 0) {
+                                   1, 45000) == 0) {
                 opened_dev = dev;
                 break;
             }
             snd_pcm_close(pcm);
             pcm = nullptr;
         }
+    }
+
+    static std::string last_logged_dev;
+    if (pcm && opened_dev != last_logged_dev) {
+        last_logged_dev = opened_dev;
+        std::cout << "[AudioPlayer] Playback routed via ALSA device: " << opened_dev << "\n";
     }
 
     if (!pcm) {
