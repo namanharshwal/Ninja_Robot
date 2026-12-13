@@ -126,6 +126,10 @@ int main(int argc, char* argv[]) {
             neck.set_angles(cmd.a, cmd.b);
         } else if (cmd.type == "track") {
             neck.set_auto_track(cmd.a > 0.5);
+        } else if (cmd.type == "invert_tilt") {
+            neck.set_tilt_invert(cmd.a > 0.5);
+        } else if (cmd.type == "test_neck") {
+            neck.start_demo_sweep();
         } else if (cmd.type == "move") {
             if (cmd.text == "forward") base.command_move_forward();
             else if (cmd.text == "backward") base.command_move_backward();
@@ -243,6 +247,9 @@ int main(int argc, char* argv[]) {
             cv::Mat frame;
             uint64_t seq = 0;
             if (!camera.get_latest_frame(frame, seq) || seq == last_seq) {
+                if (!camera.is_camera_open()) {
+                    neck.update_tracking(0.0, 0.0, false);
+                }
                 const auto now_idle = std::chrono::steady_clock::now();
                 if (std::chrono::duration_cast<std::chrono::milliseconds>(now_idle - last_idle_tel).count() >= 150) {
                     last_idle_tel = now_idle;

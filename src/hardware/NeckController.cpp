@@ -11,7 +11,9 @@ NeckController::NeckController(PCA9685& pca, const RobotConfig& cfg)
       pan_deg_(cfg.pan_center_deg),
       tilt_deg_(cfg.tilt_center_deg),
       last_seen_(std::chrono::steady_clock::now()),
-      last_frame_time_(std::chrono::steady_clock::now()) {}
+      last_frame_time_(std::chrono::steady_clock::now()),
+      pan_invert_(cfg.pan_invert),
+      tilt_invert_(cfg.tilt_invert) {}
 
 NeckController::~NeckController() {
     stop();
@@ -48,6 +50,24 @@ void NeckController::center() {
 
 void NeckController::set_auto_track(bool enabled) {
     auto_track_.store(enabled);
+}
+
+void NeckController::set_invert(bool pan_inv, bool tilt_inv) {
+    pan_invert_.store(pan_inv);
+    tilt_invert_.store(tilt_inv);
+}
+
+void NeckController::set_tilt_invert(bool tilt_inv) {
+    tilt_invert_.store(tilt_inv);
+}
+
+void NeckController::start_demo_sweep() {
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        scan_phase_ = 0.0;
+        demo_until_ = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    }
+    cv_.notify_one();
 }
 
 void NeckController::update_tracking(double norm_err_x, double norm_err_y, bool target_visible) {
@@ -117,19 +137,23 @@ void NeckController::control_loop() {
         dt = std::clamp(dt, 0.014, 0.045);
         new_measurement_ = false;
 
-        if (!auto_track_.load()) continue;
+        const bool in_demo = (now < demo_until_);
+        if (!auto_track_.load() && !in_demo) continue;
 
-        if (!target_visible_) {
+        if (in_demo || !target_visible_) {
             const double away_sec = std::chrono::duration<double>(now - last_seen_).count();
-            if (cfg_.scan_when_idle && away_sec > cfg_.scan_after_sec) {
+            if (in_demo || (cfg_.scan_when_idle && away_sec > cfg_.scan_after_sec)) {
                 scan_phase_ += dt;
                 const double pan_span = std::max(10.0, (cfg_.pan_max_deg - cfg_.pan_min_deg) * 0.42);
-                const double tilt_span = std::max(8.0, (cfg_.tilt_max_deg - cfg_.tilt_min_deg) * 0.24);
-                const double scan_pan = cfg_.pan_center_deg + pan_span * std::sin(0.75 * scan_phase_);
-                const double scan_tilt = cfg_.tilt_center_deg + tilt_span * std::sin(1.45 * scan_phase_ + 0.5);
-                const double dp = std::clamp(scan_pan - pan_deg_, -38.0 * dt, 38.0 * dt);
-                const double dy = std::clamp(scan_tilt - tilt_deg_, -26.0 * dt, 26.0 * dt);
-                if (std::abs(dp) > 0.03 || std::abs(dy) > 0.03) {
+                const double tilt_span = std::max(10.0, (cfg_.tilt_max_deg - cfg_.tilt_min_deg) * 0.34);
+                const double freq = in_demo ? 1.8 : 0.75;
+                const double scan_pan = cfg_.pan_center_deg + pan_span * std::sin(freq * scan_phase_);
+                const double scan_tilt = cfg_.tilt_center_deg + tilt_span * std::sin(freq * 1.6 * scan_phase_ + 0.5);
+                const double pan_lim = in_demo ? 110.0 * dt : 42.0 * dt;
+                const double tilt_lim = in_demo ? 95.0 * dt : 34.0 * dt;
+                const double dp = std::clamp(scan_pan - pan_deg_, -pan_lim, pan_lim);
+                const double dy = std::clamp(scan_tilt - tilt_deg_, -tilt_lim, tilt_lim);
+                if (std::abs(dp) > 0.02 || std::abs(dy) > 0.02) {
                     pan_deg_ = std::clamp(pan_deg_ + dp, cfg_.pan_min_deg, cfg_.pan_max_deg);
                     tilt_deg_ = std::clamp(tilt_deg_ + dy, cfg_.tilt_min_deg, cfg_.tilt_max_deg);
                     apply_locked(false);
@@ -162,15 +186,20 @@ void NeckController::control_loop() {
             double desired_vel_pan = (cfg_.kp_pan * ex + cfg_.kd_pan * vx_term) * decay;
             double desired_vel_tilt = (cfg_.kp_tilt * ey + cfg_.kd_tilt * vy_term) * decay;
 
-            if (cfg_.pan_invert) desired_vel_pan = -desired_vel_pan;
-            if (cfg_.tilt_invert) desired_vel_tilt = -desired_vel_tilt;
+            if (pan_invert_.load()) desired_vel_pan = -desired_vel_pan;
+            if (tilt_invert_.load()) desired_vel_tilt = -desired_vel_tilt;
+
+            // Anti-stiction feedforward overcomes static gear & camera-weight friction cleanly on tilt
+            if (ey != 0.0 && std::abs(vel_tilt_) < 12.0 && std::abs(desired_vel_tilt) > 2.0) {
+                desired_vel_tilt += std::copysign(14.0, desired_vel_tilt);
+            }
 
             err_vx_ *= 0.85;
             err_vy_ *= 0.85;
 
-            // High-response velocity blend removes snap while tracking rapid head movement smoothly
-            vel_pan_ = 0.28 * vel_pan_ + 0.72 * desired_vel_pan;
-            vel_tilt_ = 0.28 * vel_tilt_ + 0.72 * desired_vel_tilt;
+            // Fast, jitter-free velocity blend synchronized across both servos
+            vel_pan_ = 0.20 * vel_pan_ + 0.80 * desired_vel_pan;
+            vel_tilt_ = 0.20 * vel_tilt_ + 0.80 * desired_vel_tilt;
 
             vel_pan_ = std::clamp(vel_pan_, -cfg_.max_slew_deg_per_sec, cfg_.max_slew_deg_per_sec);
             vel_tilt_ = std::clamp(vel_tilt_, -cfg_.max_slew_deg_per_sec, cfg_.max_slew_deg_per_sec);
@@ -178,7 +207,7 @@ void NeckController::control_loop() {
             const double d_pan = vel_pan_ * dt;
             const double d_tilt = vel_tilt_ * dt;
 
-            if (std::abs(d_pan) > 0.02 || std::abs(d_tilt) > 0.02) {
+            if (std::abs(d_pan) > 0.015 || std::abs(d_tilt) > 0.015) {
                 pan_deg_ = std::clamp(pan_deg_ + d_pan, cfg_.pan_min_deg, cfg_.pan_max_deg);
                 tilt_deg_ = std::clamp(tilt_deg_ + d_tilt, cfg_.tilt_min_deg, cfg_.tilt_max_deg);
                 apply_locked(false);

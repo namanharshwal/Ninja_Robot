@@ -131,17 +131,31 @@ void ChestDashboard::build_ui() {
     connect(pan_slider_, &QSlider::sliderMoved, this, send_neck);
     connect(tilt_slider_, &QSlider::sliderMoved, this, send_neck);
 
-    auto* center_btn = new QPushButton("Center Neck (90°, 90°)");
+    auto* center_btn = new QPushButton("Center Neck (90°, 75°)");
     connect(center_btn, &QPushButton::clicked, this, [this]() {
         emit_cmd("neck", cfg_.pan_center_deg, cfg_.tilt_center_deg);
     });
 
+    tilt_invert_cb_ = new QCheckBox("Invert Tilt Direction (Flip Up/Down)");
+    tilt_invert_cb_->setChecked(cfg_.tilt_invert);
+    connect(tilt_invert_cb_, &QCheckBox::toggled, this, [this](bool on) {
+        emit_cmd("invert_tilt", on ? 1.0 : 0.0);
+    });
+
+    auto* test_sweep_btn = new QPushButton("Test Both Neck Motors (4s Sweep)");
+    test_sweep_btn->setStyleSheet("background-color: #00796B; font-weight: bold;");
+    connect(test_sweep_btn, &QPushButton::clicked, this, [this]() {
+        emit_cmd("test_neck");
+    });
+
     neck_col->addWidget(auto_track_cb_);
+    neck_col->addWidget(tilt_invert_cb_);
     neck_col->addWidget(new QLabel("Neck Pan (Left / Right)"));
     neck_col->addWidget(pan_slider_);
     neck_col->addWidget(new QLabel("Neck Tilt (Up / Down)"));
     neck_col->addWidget(tilt_slider_);
     neck_col->addWidget(center_btn);
+    neck_col->addWidget(test_sweep_btn);
     neck_col->addStretch();
     ctrl_lay->addLayout(neck_col, 1);
 

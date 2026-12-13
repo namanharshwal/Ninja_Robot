@@ -66,12 +66,12 @@ struct RobotConfig {
     double tilt_min_deg = 55.0;
     double tilt_max_deg = 125.0;
     bool tilt_invert = false;
-    double kp_pan = 28.0;
-    double kd_pan = 6.0;
-    double kp_tilt = 22.0;
-    double kd_tilt = 5.0;
+    double kp_pan = 82.0;
+    double kd_pan = 6.5;
+    double kp_tilt = 88.0;
+    double kd_tilt = 6.0;
     double neck_deadband = 0.015;
-    double max_slew_deg_per_sec = 300.0;
+    double max_slew_deg_per_sec = 360.0;
     double idle_recenter_sec = 6.0;
     bool scan_when_idle = true;
     double scan_after_sec = 2.0;

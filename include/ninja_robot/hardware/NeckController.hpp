@@ -22,6 +22,10 @@ public:
     void center();
     void set_auto_track(bool enabled);
     bool is_auto_track() const { return auto_track_.load(); }
+    void set_invert(bool pan_inv, bool tilt_inv);
+    void set_tilt_invert(bool tilt_inv);
+    bool tilt_invert() const { return tilt_invert_.load(); }
+    void start_demo_sweep();
 
     // err_x, err_y normalized to [-1.0, +1.0] relative to frame center
     void update_tracking(double norm_err_x, double norm_err_y, bool target_visible);
@@ -62,9 +66,12 @@ private:
     bool new_measurement_ = false;
     std::chrono::steady_clock::time_point last_seen_;
     std::chrono::steady_clock::time_point last_frame_time_;
+    std::chrono::steady_clock::time_point demo_until_{};
 
     std::atomic<bool> running_{false};
     std::atomic<bool> auto_track_{true};
+    std::atomic<bool> pan_invert_{true};
+    std::atomic<bool> tilt_invert_{false};
     std::thread worker_;
 };
 
