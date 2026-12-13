@@ -87,7 +87,7 @@ private:
     bool match_wake_word(const std::string& text, std::string& out_remainder) const;
     bool try_fast_local_command(const std::string& text, std::string& out_ack);
     void push_transcript(const std::string& speaker, const std::string& text);
-    void speak_blocking(const std::string& text);
+    void speak_blocking(const std::string& text, const std::string& lang_code = "");
 
     const RobotConfig& cfg_;
     AudioCapture& capture_;
@@ -105,6 +105,7 @@ private:
 
     mutable std::mutex state_mu_;
     std::string active_user_;
+    std::string preferred_lang_;
     std::chrono::steady_clock::time_point last_activity_;
     std::chrono::steady_clock::time_point last_face_seen_;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> last_greeted_;

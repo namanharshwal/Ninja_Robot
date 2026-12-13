@@ -21,9 +21,10 @@ struct RobotConfig {
 
     // Together AI & Edge TTS
     std::string together_api_key;
-    std::string together_chat_model = "Qwen/Qwen3.5-9B";
+    std::string together_chat_model = "deepseek-ai/DeepSeek-V4.1-Flash";
     std::string together_stt_model = "openai/whisper-large-v3";
     std::string tts_voice = "hi-IN-SwaraNeural";
+    std::string tts_voice_en = "en-IN-NeerjaExpressiveNeural";
     std::string tts_rate = "+0%";
     std::string tts_pitch = "+0Hz";
 

@@ -3,7 +3,7 @@
     "name": "Anushka",
     "wake_aliases": ["anushka", "anu", "ninja", "robot"],
     "silence_timeout_sec": 30,
-    "face_absence_timeout_sec": 5,
+    "face_absence_timeout_sec": 8,
     "face_greeting_cooldown_sec": 45,
     "language_hint": "hi-IN"
   },
@@ -44,12 +44,12 @@
     "tilt_min_deg": 55.0,
     "tilt_max_deg": 125.0,
     "tilt_invert": false,
-    "kp_pan": 28.0,
-    "kd_pan": 6.0,
-    "kp_tilt": 22.0,
-    "kd_tilt": 5.0,
-    "deadband": 0.06,
-    "max_slew_deg_per_sec": 110.0,
+    "kp_pan": 52.0,
+    "kd_pan": 4.0,
+    "kp_tilt": 44.0,
+    "kd_tilt": 3.5,
+    "deadband": 0.025,
+    "max_slew_deg_per_sec": 220.0,
     "idle_recenter_sec": 6.0
   },
   "arms": {
@@ -100,8 +100,8 @@
   },
   "audio": {
     "sample_rate": 16000,
-    "vad_rms_threshold": 0.018,
-    "vad_silence_ms": 950,
+    "vad_rms_threshold": 0.022,
+    "vad_silence_ms": 700,
     "max_utterance_ms": 8500,
     "tts_cache_dir": "data/tts_cache"
   },

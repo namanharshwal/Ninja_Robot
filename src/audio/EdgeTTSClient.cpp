@@ -378,7 +378,8 @@ std::string EdgeTTSClient::sha256_hex(const std::string& data) {
     return to_hex_upper(digest, SHA256_DIGEST_LENGTH);
 }
 
-bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, std::vector<uint8_t>& out_mp3,
+bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, const std::string& voice_name,
+                                       std::vector<uint8_t>& out_mp3,
                                        std::string& out_error, int& out_http_status,
                                        std::string& out_server_date) {
     out_mp3.clear();
@@ -490,7 +491,8 @@ bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, std::vector<uint
         "\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}";
     send_ws_text(ssl, speech_cfg);
 
-    const std::string lang = cfg_.tts_voice.size() >= 5 ? cfg_.tts_voice.substr(0, 5) : "hi-IN";
+    const std::string active_voice = voice_name.empty() ? cfg_.tts_voice : voice_name;
+    const std::string lang = active_voice.size() >= 5 ? active_voice.substr(0, 5) : "hi-IN";
     const std::string req_id = generate_uuid_hex();
     const std::string ssml =
         "X-RequestId:" + req_id + "\r\n"
@@ -498,7 +500,7 @@ bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, std::vector<uint
         "X-Timestamp:" + ts + "\r\n"
         "Path:ssml\r\n\r\n"
         "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='" + lang + "'>"
-        "<voice name='" + cfg_.tts_voice + "'>"
+        "<voice name='" + active_voice + "'>"
         "<prosody pitch='" + cfg_.tts_pitch + "' rate='" + cfg_.tts_rate + "' volume='+0%'>" +
         escape_xml(text) + "</prosody></voice></speak>";
     send_ws_text(ssl, ssml);
@@ -550,13 +552,15 @@ bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, std::vector<uint
 }
 
 bool EdgeTTSClient::synthesize_mp3(const std::string& text, std::vector<uint8_t>& out_mp3,
-                                   std::string& out_error, bool use_cache) {
+                                   std::string& out_error, bool use_cache,
+                                   const std::string& voice_override) {
     if (text.empty()) {
         out_error = "Empty TTS text";
         return false;
     }
 
-    const std::string cache_key = sha256_hex(cfg_.tts_voice + "|" + cfg_.tts_rate + "|" + text);
+    const std::string active_voice = voice_override.empty() ? cfg_.tts_voice : voice_override;
+    const std::string cache_key = sha256_hex(active_voice + "|" + cfg_.tts_rate + "|" + text);
     const fs::path cache_file = fs::path(cfg_.tts_cache_dir) / (cache_key + ".mp3");
 
     if (use_cache && fs::exists(cache_file)) {
@@ -569,14 +573,14 @@ bool EdgeTTSClient::synthesize_mp3(const std::string& text, std::vector<uint8_t>
 
     int status = 0;
     std::string server_date;
-    bool ok = fetch_from_edge_ws(text, out_mp3, out_error, status, server_date);
+    bool ok = fetch_from_edge_ws(text, active_voice, out_mp3, out_error, status, server_date);
     if (!ok && status == 403 && !server_date.empty()) {
         const double server_ts = parse_http_date(server_date);
         if (server_ts > 0.0) {
             const double local_ts =
                 std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
             clock_skew_sec_ = server_ts - local_ts;
-            ok = fetch_from_edge_ws(text, out_mp3, out_error, status, server_date);
+            ok = fetch_from_edge_ws(text, active_voice, out_mp3, out_error, status, server_date);
         }
     }
 

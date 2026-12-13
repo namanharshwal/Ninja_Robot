@@ -241,6 +241,7 @@ RobotConfig load_config(const std::string& project_root) {
     if (auto v = get_env("ROBOT_NAME"); !v.empty()) cfg.robot_name = v;
     if (auto v = get_env("WAKE_ALIASES"); !v.empty()) cfg.wake_aliases = split_csv(v);
     if (auto v = get_env("TTS_VOICE"); !v.empty()) cfg.tts_voice = v;
+    if (auto v = get_env("TTS_VOICE_EN"); !v.empty()) cfg.tts_voice_en = v;
     if (auto v = get_env("TTS_RATE"); !v.empty()) cfg.tts_rate = v;
     if (auto v = get_env("TTS_PITCH"); !v.empty()) cfg.tts_pitch = v;
     if (auto v = get_env("AUDIO_CAPTURE_DEVICE"); !v.empty()) cfg.audio_capture_device = v;

@@ -1,19 +1,31 @@
 #include "ninja_robot/vision/CameraManager.hpp"
 
 #include <chrono>
+#include <fstream>
 #include <iostream>
 #include <sys/stat.h>
 
 namespace ninja_robot {
 
 namespace {
-int find_available_video_index(int preferred) {
+bool is_usb_capture_node(int idx) {
     struct stat st{};
-    std::string pref_dev = "/dev/video" + std::to_string(preferred);
-    if (::stat(pref_dev.c_str(), &st) == 0) return preferred;
+    std::string dev = "/dev/video" + std::to_string(idx);
+    if (::stat(dev.c_str(), &st) != 0) return false;
+    std::ifstream name_f("/sys/class/video4linux/video" + std::to_string(idx) + "/name");
+    std::string name;
+    if (std::getline(name_f, name)) {
+        if (name.find("bcm2835") != std::string::npos || name.find("unicam") != std::string::npos) {
+            return false;
+        }
+    }
+    return true;
+}
+
+int find_available_video_index(int preferred) {
+    if (is_usb_capture_node(preferred)) return preferred;
     for (int idx = 0; idx <= 8; ++idx) {
-        std::string dev = "/dev/video" + std::to_string(idx);
-        if (::stat(dev.c_str(), &st) == 0) return idx;
+        if (is_usb_capture_node(idx)) return idx;
     }
     return -1;
 }

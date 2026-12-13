@@ -81,6 +81,11 @@ bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
     curl_mime_name(part_model, "model");
     curl_mime_data(part_model, cfg_.together_stt_model.c_str(), CURL_ZERO_TERMINATED);
 
+    curl_mimepart* part_prompt = curl_mime_addpart(mime);
+    curl_mime_name(part_prompt, "prompt");
+    curl_mime_data(part_prompt, "Namaste Anushka, Rajkumar ji. Hindi aur English conversation.",
+                   CURL_ZERO_TERMINATED);
+
     curl_easy_setopt(curl, CURLOPT_URL, "https://api.together.xyz/v1/audio/transcriptions");
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "NinjaRobot/1.0");
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
@@ -119,22 +124,52 @@ bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
     }
 }
 
+static bool contains_devanagari(const std::string& s) {
+    for (size_t i = 0; i + 2 < s.size(); ++i) {
+        const auto b0 = static_cast<unsigned char>(s[i]);
+        const auto b1 = static_cast<unsigned char>(s[i + 1]);
+        const auto b2 = static_cast<unsigned char>(s[i + 2]);
+        if (b0 == 0xE0 && (b1 == 0xA4 || b1 == 0xA5) && b2 >= 0x80 && b2 <= 0xBF) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string TogetherClient::strip_and_extract_commands(const std::string& raw,
-                                                       std::vector<std::string>& out_commands) {
+                                                       std::vector<std::string>& out_commands,
+                                                       std::string& out_lang) {
     static const std::regex cmd_re(R"(\[CMD:([A-Za-z0-9_]+)\])");
+    static const std::regex lang_re(R"(\[LANG:([A-Za-z\-_]+)\])");
     std::smatch match;
     std::string remaining = raw;
     while (std::regex_search(remaining, match, cmd_re)) {
         out_commands.push_back(match[1].str());
         remaining = match.suffix().str();
     }
+
+    out_lang.clear();
+    if (std::regex_search(raw, match, lang_re)) {
+        std::string code = match[1].str();
+        std::transform(code.begin(), code.end(), code.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (code.rfind("hi", 0) == 0) out_lang = "hi";
+        else if (code.rfind("en", 0) == 0) out_lang = "en";
+    }
+
     std::string cleaned = std::regex_replace(raw, cmd_re, "");
-    // Collapse whitespace
+    cleaned = std::regex_replace(cleaned, lang_re, "");
+    // Collapse leading/trailing whitespace
     while (!cleaned.empty() && std::isspace(static_cast<unsigned char>(cleaned.front()))) {
         cleaned.erase(cleaned.begin());
     }
     while (!cleaned.empty() && std::isspace(static_cast<unsigned char>(cleaned.back()))) {
         cleaned.pop_back();
+    }
+    if (contains_devanagari(cleaned)) {
+        out_lang = "hi";
+    } else if (out_lang.empty()) {
+        out_lang = "en";
     }
     return cleaned;
 }
@@ -142,11 +177,14 @@ std::string TogetherClient::strip_and_extract_commands(const std::string& raw,
 bool TogetherClient::chat_reply(const std::vector<ChatMessage>& history,
                                 const std::string& active_user_name,
                                 const std::string& user_message,
+                                const std::string& preferred_lang,
                                 std::string& out_spoken_text,
                                 std::vector<std::string>& out_commands,
+                                std::string& out_lang,
                                 std::string& out_error) {
     out_spoken_text.clear();
     out_commands.clear();
+    out_lang = preferred_lang;
     if (cfg_.together_api_key.empty()) {
         out_error = "TOGETHER_API_KEY is not configured";
         return false;
@@ -154,11 +192,21 @@ bool TogetherClient::chat_reply(const std::vector<ChatMessage>& history,
 
     std::string sys_prompt =
         "You are " + cfg_.robot_name +
-        ", a warm, polite, intelligent female humanoid robot designed for schools and visitors. "
-        "Speak naturally like a real human (never robotic), matching the user's language "
-        "(Hindi, Hinglish, or English) in 1 to 3 crisp conversational sentences suitable for voice playback. "
-        "CRITICAL: You are female — ALWAYS use feminine Hindi/Hinglish verb forms "
-        "('main karti hoon', 'madad kar sakti hoon', 'bataungi'), NEVER masculine ('karta/sakta'). ";
+        ", an intelligent, warm, expressive female humanoid assistant built for schools, labs, and visitors. "
+        "Respond naturally like a smart human in 1 to 3 crisp spoken sentences suitable for voice playback "
+        "(never mention tags or formatting). "
+        "LANGUAGE & ACCENT SWITCHING RULES (STRICT):\n"
+        "- Automatically match the user's language or honor any explicit request to switch languages.\n"
+        "- When answering in Hindi (e.g. user speaks Hindi/Hinglish or asks 'Hindi mein baat karo' / 'speak in Hindi'): "
+        "start your message with [LANG:hi] followed by pure conversational Devanagari Hindi script (देवनागरी हिंदी). "
+        "Transliterate English/technical nouns smoothly into Devanagari so the Hindi female voice speaks with a natural Hindi accent! "
+        "ALWAYS use feminine Hindi grammar ('मैं कर सकती हूँ', 'मैं आपकी मदद कर सकती हूँ', 'बताती हूँ'), NEVER masculine ('सकता/करता').\n"
+        "- When answering in English (e.g. user speaks English or asks 'speak in English' / 'English please'): "
+        "start your message with [LANG:en] followed by clear, intelligent, friendly English.\n";
+    if (!preferred_lang.empty()) {
+        sys_prompt += "- Active conversation language preference: '" + preferred_lang +
+                      "' (keep using this language unless the user speaks or asks for the other language).\n";
+    }
     if (!active_user_name.empty()) {
         sys_prompt += "You visually recognize the person in front of you as '" + active_user_name +
                       "'. Address them respectfully by name when natural. ";
@@ -178,8 +226,8 @@ bool TogetherClient::chat_reply(const std::vector<ChatMessage>& history,
     nlohmann::json body = {
         {"model", cfg_.together_chat_model},
         {"messages", messages},
-        {"max_tokens", 140},
-        {"temperature", 0.7},
+        {"max_tokens", 220},
+        {"temperature", 0.65},
         {"chat_template_kwargs", {{"enable_thinking", false}}}
     };
     const std::string body_str = body.dump();
@@ -224,7 +272,7 @@ bool TogetherClient::chat_reply(const std::vector<ChatMessage>& history,
     try {
         auto j = nlohmann::json::parse(response);
         std::string raw = j.at("choices").at(0).at("message").at("content").get<std::string>();
-        out_spoken_text = strip_and_extract_commands(raw, out_commands);
+        out_spoken_text = strip_and_extract_commands(raw, out_commands, out_lang);
         return !out_spoken_text.empty() || !out_commands.empty();
     } catch (const std::exception& ex) {
         out_error = std::string("Chat JSON parse error: ") + ex.what();

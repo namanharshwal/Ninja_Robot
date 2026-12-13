@@ -15,10 +15,12 @@ public:
     // Synthesize text to MP3 bytes using Microsoft Edge Neural Female Voice
     // (cached to disk when cacheable=true for instant repeated greetings)
     bool synthesize_mp3(const std::string& text, std::vector<uint8_t>& out_mp3,
-                        std::string& out_error, bool use_cache = true);
+                        std::string& out_error, bool use_cache = true,
+                        const std::string& voice_override = "");
 
 private:
-    bool fetch_from_edge_ws(const std::string& text, std::vector<uint8_t>& out_mp3,
+    bool fetch_from_edge_ws(const std::string& text, const std::string& voice_name,
+                            std::vector<uint8_t>& out_mp3,
                             std::string& out_error, int& out_http_status,
                             std::string& out_server_date);
 

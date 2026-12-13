@@ -56,13 +56,15 @@ int main(int argc, char* argv[]) {
     RobotConfig cfg = load_config(root_dir);
     cv::setNumThreads(2);
     std::cout << "=== Ninja Robot (" << cfg.robot_name << ") Starting ===\n";
-    std::cout << "TTS Voice: " << cfg.tts_voice << " | LLM: " << cfg.together_chat_model << "\n";
+    std::cout << "TTS Voices: HI=" << cfg.tts_voice << " EN=" << cfg.tts_voice_en
+              << " | LLM: " << cfg.together_chat_model << "\n";
 
     PCA9685 pca(cfg.i2c_device, cfg.i2c_address, cfg.pwm_freq_hz, cfg.servo_min_us, cfg.servo_max_us);
     pca.init();
 
     NeckController neck(pca, cfg);
     neck.center();
+    neck.start();
 
     ArmGestureController arms(pca, cfg);
     arms.start();
@@ -163,10 +165,39 @@ int main(int argc, char* argv[]) {
     server.update_telemetry(ui_snap);
     double gaze_x = 0.0, gaze_y = 0.0;
     bool gaze_vis = false;
-    std::string last_gesture_label = "none";
+
+    // Async Hand Gesture worker thread (prevents stalling face tracking loop)
+    std::atomic<bool> vision_running{true};
+    std::mutex gest_mu;
+    GestureResult shared_gest_res;
+    std::string shared_gest_label = "none";
+    std::thread gesture_thread([&]() {
+        uint64_t gest_last_seq = 0;
+        while (vision_running.load() && !g_quit_requested.load()) {
+            try {
+                cv::Mat frame;
+                uint64_t seq = 0;
+                if (gesture_engine.is_ready() && camera.get_latest_frame(frame, seq) && seq != gest_last_seq) {
+                    gest_last_seq = seq;
+                    GestureResult res = gesture_engine.analyze(frame);
+                    {
+                        std::lock_guard<std::mutex> lock(gest_mu);
+                        shared_gest_res = res;
+                        shared_gest_label = res.hand_detected ? res.label : "none";
+                    }
+                    if (res.triggered_gesture != HandGestureType::None) {
+                        std::cout << "[Gesture] Triggered: " << res.label << "\n";
+                        convo.on_hand_gesture(res.label);
+                    }
+                }
+            } catch (const std::exception& ex) {
+                std::cerr << "[Gesture] Loop exception: " << ex.what() << "\n";
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(180));
+        }
+    });
 
     // Vision + Telemetry worker thread
-    std::atomic<bool> vision_running{true};
     std::thread vision_thread([&]() {
         uint64_t last_seq = 0;
         int frame_idx = 0;
@@ -178,7 +209,10 @@ int main(int argc, char* argv[]) {
             snap.robot_name = cfg.robot_name;
             snap.state = robot_state_to_string(convo.state());
             snap.active_user = convo.active_user();
-            snap.hand_gesture = last_gesture_label;
+            {
+                std::lock_guard<std::mutex> lock(gest_mu);
+                snap.hand_gesture = shared_gest_label;
+            }
             snap.pan_deg = neck.pan_deg();
             snap.tilt_deg = neck.tilt_deg();
             snap.auto_track = neck.is_auto_track();
@@ -223,17 +257,9 @@ int main(int argc, char* argv[]) {
             convo.on_face_observation(face_res.has_human, face_res.recognized_name);
 
             GestureResult gest_res;
-            if (gesture_engine.is_ready() && (frame_idx % std::max(1, cfg.gesture_interval_frames) == 0)) {
-                gest_res = gesture_engine.analyze(frame);
-                if (gest_res.hand_detected) {
-                    last_gesture_label = gest_res.label;
-                } else {
-                    last_gesture_label = "none";
-                }
-                if (gest_res.triggered_gesture != HandGestureType::None) {
-                    std::cout << "[Gesture] Triggered: " << gest_res.label << "\n";
-                    convo.on_hand_gesture(gest_res.label);
-                }
+            {
+                std::lock_guard<std::mutex> lock(gest_mu);
+                gest_res = shared_gest_res;
             }
 
             // Annotate preview frame
@@ -382,6 +408,7 @@ int main(int argc, char* argv[]) {
     }
 
     vision_running.store(false);
+    if (gesture_thread.joinable()) gesture_thread.join();
     if (vision_thread.joinable()) vision_thread.join();
 
     server.stop();
@@ -392,6 +419,7 @@ int main(int argc, char* argv[]) {
     base.stop();
     ultrasonic.stop();
     arms.stop();
+    neck.stop();
     neck.center();
     pca.disable_all();
 

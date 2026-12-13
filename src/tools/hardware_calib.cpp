@@ -84,10 +84,10 @@ int main(int argc, char* argv[]) {
 
     if (mode == "llm" || mode == "all") {
         TogetherClient llm(cfg);
-        std::string reply, err;
+        std::string reply, lang, err;
         std::vector<std::string> cmds;
-        if (llm.chat_reply({}, "Rajkumar", "Namaste Anushka, apna intro do.", reply, cmds, err)) {
-            std::cout << "[OK] Together AI (" << cfg.together_chat_model << "): " << reply << "\n";
+        if (llm.chat_reply({}, "Rajkumar", "Namaste Anushka, apna intro do.", "", reply, cmds, lang, err)) {
+            std::cout << "[OK] Together AI (" << cfg.together_chat_model << ", " << lang << "): " << reply << "\n";
         } else {
             std::cerr << "[FAIL] Together AI: " << err << "\n";
             return 1;

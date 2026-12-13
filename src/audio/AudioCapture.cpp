@@ -140,18 +140,29 @@ void AudioCapture::capture_loop() {
     };
 
     std::vector<int16_t> chunk(chunk_frames);
+    std::vector<int16_t> clean_chunk(chunk_frames);
     std::deque<std::vector<int16_t>> preroll;
     std::vector<int16_t> utterance;
     bool in_speech = false;
     int silent_chunks = 0;
     int speech_chunks = 0;
 
+    // 1st-order DC-blocking high-pass filter + adaptive room noise floor tracker
+    double hp_prev_x = 0.0;
+    double hp_prev_y = 0.0;
+    double noise_floor = 0.025;
+    int calib_frames = 0;
+
     while (running_.load()) {
         if (!pcm) {
             if (!open_pcm()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+                std::this_thread::sleep_for(std::chrono::milliseconds(800));
                 continue;
             }
+            hp_prev_x = 0.0;
+            hp_prev_y = 0.0;
+            noise_floor = 0.025;
+            calib_frames = 0;
         }
 
         snd_pcm_sframes_t rc = snd_pcm_readi(pcm, chunk.data(), chunk_frames);
@@ -178,16 +189,36 @@ void AudioCapture::capture_loop() {
 
         double sum_sq = 0.0;
         for (snd_pcm_sframes_t i = 0; i < rc; ++i) {
-            const double v = static_cast<double>(chunk[static_cast<size_t>(i)]) / 32768.0;
-            sum_sq += v * v;
+            const double x = static_cast<double>(chunk[static_cast<size_t>(i)]) / 32768.0;
+            const double y = x - hp_prev_x + 0.96 * hp_prev_y;
+            hp_prev_x = x;
+            hp_prev_y = y;
+            sum_sq += y * y;
+            const long s_clamped = std::clamp(std::lround(y * 32768.0), -32768L, 32767L);
+            clean_chunk[static_cast<size_t>(i)] = static_cast<int16_t>(s_clamped);
         }
         const double rms = std::sqrt(sum_sq / static_cast<double>(rc));
         current_rms_.store(rms);
 
-        const bool is_loud = rms >= cfg_.vad_rms_threshold;
+        // Initial 0.5s room noise floor calibration
+        if (calib_frames < 25) {
+            noise_floor = (calib_frames == 0) ? rms : (0.85 * noise_floor + 0.15 * rms);
+            ++calib_frames;
+            preroll.emplace_back(clean_chunk.begin(), clean_chunk.begin() + rc);
+            if (preroll.size() > preroll_chunks) preroll.pop_front();
+            continue;
+        }
+
+        const double start_thresh = std::max(cfg_.vad_rms_threshold, noise_floor * 2.1);
+        const double cont_thresh = std::max(cfg_.vad_rms_threshold * 0.75, noise_floor * 1.45);
+        const bool is_loud = in_speech ? (rms >= cont_thresh) : (rms >= start_thresh);
 
         if (!in_speech) {
-            preroll.emplace_back(chunk.begin(), chunk.begin() + rc);
+            // Track slow ambient noise floor shifts when quiet
+            if (rms < start_thresh) {
+                noise_floor = 0.96 * noise_floor + 0.04 * rms;
+            }
+            preroll.emplace_back(clean_chunk.begin(), clean_chunk.begin() + rc);
             if (preroll.size() > preroll_chunks) preroll.pop_front();
 
             if (is_loud) {
@@ -202,7 +233,7 @@ void AudioCapture::capture_loop() {
                 preroll.clear();
             }
         } else {
-            utterance.insert(utterance.end(), chunk.begin(), chunk.begin() + rc);
+            utterance.insert(utterance.end(), clean_chunk.begin(), clean_chunk.begin() + rc);
             ++speech_chunks;
             if (is_loud) {
                 silent_chunks = 0;
@@ -214,8 +245,10 @@ void AudioCapture::capture_loop() {
                 in_speech = false;
                 speech_active_.store(false);
 
-                // Ignore ultra-short accidental clicks (< 350ms active)
-                if (speech_chunks >= 18 && on_utterance_) {
+                // Ignore ultra-short accidental clicks (< 300ms active)
+                if (speech_chunks >= 15 && on_utterance_) {
+                    std::cout << "[AudioCapture] Speech captured (" << (speech_chunks * 20)
+                              << " ms, rms=" << rms << ", floor=" << noise_floor << ")\n";
                     auto wav = encode_wav(utterance, rate);
                     on_utterance_(std::move(wav));
                 }

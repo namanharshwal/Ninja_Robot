@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <thread>
 
 namespace ninja_robot {
 
@@ -11,15 +10,35 @@ NeckController::NeckController(PCA9685& pca, const RobotConfig& cfg)
       cfg_(cfg),
       pan_deg_(cfg.pan_center_deg),
       tilt_deg_(cfg.tilt_center_deg),
-      last_update_(std::chrono::steady_clock::now()),
       last_seen_(std::chrono::steady_clock::now()) {}
+
+NeckController::~NeckController() {
+    stop();
+}
+
+void NeckController::start() {
+    if (running_.load()) return;
+    running_.store(true);
+    worker_ = std::thread(&NeckController::control_loop, this);
+}
+
+void NeckController::stop() {
+    running_.store(false);
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+}
 
 void NeckController::center() {
     std::lock_guard<std::mutex> lock(mu_);
     pan_deg_ = cfg_.pan_center_deg;
     tilt_deg_ = cfg_.tilt_center_deg;
+    target_err_x_ = 0.0;
+    target_err_y_ = 0.0;
     prev_err_x_ = 0.0;
     prev_err_y_ = 0.0;
+    vel_pan_ = 0.0;
+    vel_tilt_ = 0.0;
     apply_locked();
 }
 
@@ -28,57 +47,77 @@ void NeckController::set_auto_track(bool enabled) {
 }
 
 void NeckController::update_tracking(double norm_err_x, double norm_err_y, bool target_visible) {
-    if (!auto_track_.load()) return;
-
     std::lock_guard<std::mutex> lock(mu_);
-    const auto now = std::chrono::steady_clock::now();
-    double dt = std::chrono::duration<double>(now - last_update_).count();
-    dt = std::clamp(dt, 0.005, 0.25);
-    last_update_ = now;
+    target_visible_ = target_visible;
+    if (target_visible) {
+        target_err_x_ = std::clamp(norm_err_x, -1.0, 1.0);
+        target_err_y_ = std::clamp(norm_err_y, -1.0, 1.0);
+        last_seen_ = std::chrono::steady_clock::now();
+    }
+}
 
-    if (!target_visible) {
-        const double away_sec = std::chrono::duration<double>(now - last_seen_).count();
-        if (away_sec > cfg_.idle_recenter_sec) {
-            // Smoothly glide back toward neutral center
-            const double max_step = 25.0 * dt;
-            double dp = std::clamp(cfg_.pan_center_deg - pan_deg_, -max_step, max_step);
-            double dy = std::clamp(cfg_.tilt_center_deg - tilt_deg_, -max_step, max_step);
-            if (std::abs(dp) > 0.05 || std::abs(dy) > 0.05) {
-                pan_deg_ += dp;
-                tilt_deg_ += dy;
-                apply_locked();
+void NeckController::control_loop() {
+    // Dedicated 50 Hz servo control & smoothing loop (matches PCA9685 50 Hz frame rate)
+    constexpr double kDt = 0.020;
+    while (running_.load()) {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (auto_track_.load()) {
+                const auto now = std::chrono::steady_clock::now();
+                if (!target_visible_) {
+                    const double away_sec = std::chrono::duration<double>(now - last_seen_).count();
+                    if (away_sec > cfg_.idle_recenter_sec) {
+                        const double step_limit = 45.0 * kDt;
+                        const double dp = std::clamp(cfg_.pan_center_deg - pan_deg_, -step_limit, step_limit);
+                        const double dy = std::clamp(cfg_.tilt_center_deg - tilt_deg_, -step_limit, step_limit);
+                        if (std::abs(dp) > 0.04 || std::abs(dy) > 0.04) {
+                            pan_deg_ += dp;
+                            tilt_deg_ += dy;
+                            apply_locked();
+                        }
+                    }
+                    vel_pan_ *= 0.7;
+                    vel_tilt_ *= 0.7;
+                    prev_err_x_ = 0.0;
+                    prev_err_y_ = 0.0;
+                } else {
+                    const double ex = (std::abs(target_err_x_) < cfg_.neck_deadband) ? 0.0 : target_err_x_;
+                    const double ey = (std::abs(target_err_y_) < cfg_.neck_deadband) ? 0.0 : target_err_y_;
+
+                    // Decay error slightly if CV frame hasn't updated for >150ms
+                    const double stale_sec = std::chrono::duration<double>(now - last_seen_).count();
+                    const double decay = (stale_sec > 0.15) ? std::max(0.0, 1.0 - (stale_sec - 0.15) * 3.0) : 1.0;
+
+                    const double dex = (ex - prev_err_x_) / kDt;
+                    const double dey = (ey - prev_err_y_) / kDt;
+                    prev_err_x_ = ex;
+                    prev_err_y_ = ey;
+
+                    double desired_vel_pan = (cfg_.kp_pan * ex + cfg_.kd_pan * dex) * decay;
+                    double desired_vel_tilt = (cfg_.kp_tilt * ey + cfg_.kd_tilt * dey) * decay;
+
+                    if (cfg_.pan_invert) desired_vel_pan = -desired_vel_pan;
+                    if (cfg_.tilt_invert) desired_vel_tilt = -desired_vel_tilt;
+
+                    // Exponential velocity smoothing eliminates stepper-like jitter while keeping speed fast
+                    vel_pan_ = 0.45 * vel_pan_ + 0.55 * desired_vel_pan;
+                    vel_tilt_ = 0.45 * vel_tilt_ + 0.55 * desired_vel_tilt;
+
+                    vel_pan_ = std::clamp(vel_pan_, -cfg_.max_slew_deg_per_sec, cfg_.max_slew_deg_per_sec);
+                    vel_tilt_ = std::clamp(vel_tilt_, -cfg_.max_slew_deg_per_sec, cfg_.max_slew_deg_per_sec);
+
+                    const double d_pan = vel_pan_ * kDt;
+                    const double d_tilt = vel_tilt_ * kDt;
+
+                    if (std::abs(d_pan) > 0.03 || std::abs(d_tilt) > 0.03) {
+                        pan_deg_ = std::clamp(pan_deg_ + d_pan, cfg_.pan_min_deg, cfg_.pan_max_deg);
+                        tilt_deg_ = std::clamp(tilt_deg_ + d_tilt, cfg_.tilt_min_deg, cfg_.tilt_max_deg);
+                        apply_locked();
+                    }
+                }
             }
         }
-        prev_err_x_ = 0.0;
-        prev_err_y_ = 0.0;
-        return;
-    }
-
-    last_seen_ = now;
-
-    // Deadband prevents hunting when face is already near center
-    const double ex = (std::abs(norm_err_x) < cfg_.neck_deadband) ? 0.0 : norm_err_x;
-    const double ey = (std::abs(norm_err_y) < cfg_.neck_deadband) ? 0.0 : norm_err_y;
-
-    const double dex = (ex - prev_err_x_) / dt;
-    const double dey = (ey - prev_err_y_) / dt;
-    prev_err_x_ = ex;
-    prev_err_y_ = ey;
-
-    double d_pan = (cfg_.kp_pan * ex + cfg_.kd_pan * dex) * dt;
-    double d_tilt = (cfg_.kp_tilt * ey + cfg_.kd_tilt * dey) * dt;
-
-    if (cfg_.pan_invert) d_pan = -d_pan;
-    if (cfg_.tilt_invert) d_tilt = -d_tilt;
-
-    const double max_step = cfg_.max_slew_deg_per_sec * dt;
-    d_pan = std::clamp(d_pan, -max_step, max_step);
-    d_tilt = std::clamp(d_tilt, -max_step, max_step);
-
-    if (std::abs(d_pan) > 0.05 || std::abs(d_tilt) > 0.05) {
-        pan_deg_ = std::clamp(pan_deg_ + d_pan, cfg_.pan_min_deg, cfg_.pan_max_deg);
-        tilt_deg_ = std::clamp(tilt_deg_ + d_tilt, cfg_.tilt_min_deg, cfg_.tilt_max_deg);
-        apply_locked();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 }
 
@@ -86,6 +125,8 @@ void NeckController::set_angles(double pan_deg, double tilt_deg) {
     std::lock_guard<std::mutex> lock(mu_);
     pan_deg_ = std::clamp(pan_deg, cfg_.pan_min_deg, cfg_.pan_max_deg);
     tilt_deg_ = std::clamp(tilt_deg, cfg_.tilt_min_deg, cfg_.tilt_max_deg);
+    vel_pan_ = 0.0;
+    vel_tilt_ = 0.0;
     apply_locked();
 }
 

@@ -25,13 +25,16 @@ public:
     bool chat_reply(const std::vector<ChatMessage>& history,
                     const std::string& active_user_name,
                     const std::string& user_message,
+                    const std::string& preferred_lang,
                     std::string& out_spoken_text,
                     std::vector<std::string>& out_commands,
+                    std::string& out_lang,
                     std::string& out_error);
 
 private:
     static std::string strip_and_extract_commands(const std::string& raw,
-                                                  std::vector<std::string>& out_commands);
+                                                  std::vector<std::string>& out_commands,
+                                                  std::string& out_lang);
 
     const RobotConfig& cfg_;
 };

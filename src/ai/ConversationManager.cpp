@@ -13,6 +13,32 @@ std::string to_lower_ascii(std::string s) {
     return s;
 }
 
+bool contains_devanagari(const std::string& s) {
+    for (size_t i = 0; i + 2 < s.size(); ++i) {
+        const auto b0 = static_cast<unsigned char>(s[i]);
+        const auto b1 = static_cast<unsigned char>(s[i + 1]);
+        const auto b2 = static_cast<unsigned char>(s[i + 2]);
+        if (b0 == 0xE0 && (b1 == 0xA4 || b1 == 0xA5) && b2 >= 0x80 && b2 <= 0xBF) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string detect_user_lang_signal(const std::string& text) {
+    if (contains_devanagari(text)) return "hi";
+    const std::string low = to_lower_ascii(text);
+    for (const char* k : {"speak in hindi", "talk in hindi", "switch to hindi", "hindi mein",
+                          "hindi me", "hindi bolo", "in hindi", "hindi language", "hindi please"}) {
+        if (low.find(k) != std::string::npos) return "hi";
+    }
+    for (const char* k : {"speak in english", "talk in english", "switch to english", "english mein",
+                          "english me", "english bolo", "in english", "english language", "english please"}) {
+        if (low.find(k) != std::string::npos) return "en";
+    }
+    return "";
+}
+
 }  // namespace
 
 std::string robot_state_to_string(RobotState st) {
@@ -123,10 +149,10 @@ void ConversationManager::on_face_observation(bool any_face_visible, const std::
             face_triggered_session_.store(true);
             should_greet = true;
             if (!recognized_name.empty()) {
-                greet_text = "Welcome " + recognized_name + " ji, main aapki kya help kar sakti hoon?";
+                greet_text = "नमस्ते " + recognized_name + " जी, मैं आपकी क्या मदद कर सकती हूँ?";
             } else {
-                greet_text = "Namaste! Main " + cfg_.robot_name +
-                             " hoon. Boliye, main aapki kya help kar sakti hoon?";
+                greet_text = "नमस्ते! मैं " + cfg_.robot_name +
+                             " हूँ। बताइए, मैं आपकी क्या मदद कर सकती हूँ?";
             }
         } else if (state_.load() == RobotState::ActiveListening && active_user_.empty() &&
                    !recognized_name.empty()) {
@@ -151,7 +177,7 @@ void ConversationManager::on_hand_gesture(const std::string& gesture_label) {
         arms_.trigger_gesture(ArmGesture::Hello);
         if (state_.load() == RobotState::Idle) {
             force_wake(true);
-            speak_text_async("Hello! Main " + cfg_.robot_name + " hoon. Boliye main aapki kya madad karoon?", false);
+            speak_text_async("Hello! I am " + cfg_.robot_name + ". How can I help you today?", false);
         }
     } else if (gesture_label == "victory") {
         arms_.trigger_gesture(ArmGesture::Wow);
@@ -159,7 +185,7 @@ void ConversationManager::on_hand_gesture(const std::string& gesture_label) {
         arms_.trigger_gesture(ArmGesture::Namaste);
         if (state_.load() == RobotState::Idle) {
             force_wake(true);
-            speak_text_async("Namaste! Main aapki seva ke liye taiyaar hoon.", false);
+            speak_text_async("नमस्ते! मैं आपकी मदद करने के लिए तैयार हूँ।", false);
         }
     } else if (gesture_label == "fist") {
         base_.emergency_stop();
@@ -212,6 +238,7 @@ void ConversationManager::force_wake(bool active) {
         if (on_state_) on_state_(RobotState::ActiveListening, active_user_);
     } else {
         active_user_.clear();
+        preferred_lang_.clear();
         history_.clear();
         state_.store(RobotState::Idle);
         if (on_state_) on_state_(RobotState::Idle, "");
@@ -258,32 +285,32 @@ bool ConversationManager::try_fast_local_command(const std::string& text, std::s
 
     if (has_any({"stop moving", "emergency stop", "ruk jao", "रुक जाओ"})) {
         base_.emergency_stop();
-        out_ack = "Ji, main ruk gayi hoon.";
+        out_ack = (preferred_lang_ == "en") ? "Stopping right away." : "जी, मैं रुक गई हूँ।";
         return true;
     }
     if (has_any({"move forward", "go forward", "aage chalo", "aage badho", "आगे चलो", "आगे बढ़ो"})) {
         base_.command_move_forward();
-        out_ack = "Theek hai, main aage badh rahi hoon.";
+        out_ack = (preferred_lang_ == "en") ? "Okay, moving forward." : "ठीक है, मैं आगे बढ़ रही हूँ।";
         return true;
     }
     if (has_any({"move backward", "go back", "peeche jao", "piche jao", "पीछे जाओ"})) {
         base_.command_move_backward();
-        out_ack = "Theek hai, main peeche ja rahi hoon.";
+        out_ack = (preferred_lang_ == "en") ? "Okay, moving backward." : "ठीक है, मैं पीछे जा रही हूँ।";
         return true;
     }
     if (has_any({"move left", "turn left", "baayein", "bayein", "लेफ्ट"})) {
         base_.command_turn_left_90();
-        out_ack = "Ji, baayein mud rahi hoon.";
+        out_ack = (preferred_lang_ == "en") ? "Turning left now." : "जी, मैं बाएँ मुड़ रही हूँ।";
         return true;
     }
     if (has_any({"move right", "turn right", "daayein", "dayein", "राइट"})) {
         base_.command_turn_right_90();
-        out_ack = "Ji, daayein mud rahi hoon.";
+        out_ack = (preferred_lang_ == "en") ? "Turning right now." : "जी, मैं दाएँ मुड़ रही हूँ।";
         return true;
     }
     if (has_any({"namaste", "salute", "नमस्ते"})) {
         arms_.trigger_gesture(ArmGesture::Namaste);
-        out_ack = "Namaste! Aapse milkar bahut khushi hui.";
+        out_ack = "नमस्ते! आपसे मिलकर बहुत खुशी हुई।";
         return true;
     }
     return false;
@@ -302,14 +329,26 @@ void ConversationManager::execute_commands(const std::vector<std::string>& cmds)
     }
 }
 
-void ConversationManager::speak_blocking(const std::string& text) {
+void ConversationManager::speak_blocking(const std::string& text, const std::string& lang_code) {
     if (text.empty()) return;
     set_state(RobotState::Speaking);
     push_transcript(cfg_.robot_name, text);
 
+    std::string chosen_lang = lang_code;
+    if (chosen_lang.empty()) {
+        if (contains_devanagari(text)) {
+            chosen_lang = "hi";
+        } else {
+            std::lock_guard<std::mutex> lock(state_mu_);
+            chosen_lang = preferred_lang_.empty() ? "en" : preferred_lang_;
+        }
+    }
+    const std::string voice = (chosen_lang == "hi") ? cfg_.tts_voice : cfg_.tts_voice_en;
+    std::cout << "[EdgeTTS] Speaking (" << voice << "): " << text << "\n";
+
     std::vector<uint8_t> mp3;
     std::string err;
-    if (!tts_.synthesize_mp3(text, mp3, err, true)) {
+    if (!tts_.synthesize_mp3(text, mp3, err, true, voice)) {
         std::cerr << "[EdgeTTS] Synthesis failed: " << err << "\n";
         set_state(RobotState::ActiveListening);
         return;
@@ -363,13 +402,27 @@ void ConversationManager::worker_loop() {
                 continue;
             }
             if (user_text.empty()) continue;
+            std::cout << "[TogetherSTT] Heard: \"" << user_text << "\"\n";
         }
 
         const RobotState cur = state_.load();
         if (cur == RobotState::Idle) {
             std::string remainder;
             if (!match_wake_word(user_text, remainder)) {
-                // Ignore ambient room speech when idle
+                if (!any_face_visible_.load()) {
+                    // Ignore ambient room speech when idle and no one is in front of the robot
+                    continue;
+                }
+                remainder = user_text;
+            } else if (remainder.size() < 4) {
+                face_triggered_session_.store(false);
+                set_state(RobotState::ActiveListening);
+                {
+                    std::lock_guard<std::mutex> lock(state_mu_);
+                    last_activity_ = std::chrono::steady_clock::now();
+                }
+                arms_.trigger_gesture(ArmGesture::Hello);
+                speak_blocking("हाँ जी, बोलिए! मैं " + cfg_.robot_name + " सुन रही हूँ।", "hi");
                 continue;
             }
             face_triggered_session_.store(false);
@@ -378,17 +431,16 @@ void ConversationManager::worker_loop() {
                 std::lock_guard<std::mutex> lock(state_mu_);
                 last_activity_ = std::chrono::steady_clock::now();
             }
-            if (remainder.size() < 4) {
-                arms_.trigger_gesture(ArmGesture::Hello);
-                speak_blocking("Haan ji, boliye! Main " + cfg_.robot_name + " sun rahi hoon.");
-                continue;
-            }
         }
 
         push_transcript("User", user_text);
+        std::string pref_lang;
         {
             std::lock_guard<std::mutex> lock(state_mu_);
             last_activity_ = std::chrono::steady_clock::now();
+            const std::string sig = detect_user_lang_signal(user_text);
+            if (!sig.empty()) preferred_lang_ = sig;
+            pref_lang = preferred_lang_;
         }
 
         std::string fast_ack;
@@ -408,8 +460,10 @@ void ConversationManager::worker_loop() {
 
         std::string reply;
         std::vector<std::string> cmds;
+        std::string reply_lang;
         std::string chat_err;
-        if (!llm_.chat_reply(hist_copy, u_name, user_text, reply, cmds, chat_err)) {
+        if (!llm_.chat_reply(hist_copy, u_name, user_text, pref_lang,
+                             reply, cmds, reply_lang, chat_err)) {
             std::cerr << "[TogetherChat] Error: " << chat_err << "\n";
             set_state(RobotState::ActiveListening);
             continue;
@@ -417,6 +471,7 @@ void ConversationManager::worker_loop() {
 
         {
             std::lock_guard<std::mutex> lock(state_mu_);
+            if (!reply_lang.empty()) preferred_lang_ = reply_lang;
             history_.push_back({"user", user_text});
             history_.push_back({"assistant", reply});
             while (history_.size() > 12) {
@@ -425,7 +480,7 @@ void ConversationManager::worker_loop() {
         }
 
         execute_commands(cmds);
-        speak_blocking(reply);
+        speak_blocking(reply, reply_lang);
     }
 }
 
@@ -458,6 +513,7 @@ void ConversationManager::timer_loop() {
                 std::lock_guard<std::mutex> lock(state_mu_);
                 history_.clear();
                 active_user_.clear();
+                preferred_lang_.clear();
             }
             set_state(RobotState::Idle, "");
             std::cout << "[Conversation] Session ended -> IDLE\n";
