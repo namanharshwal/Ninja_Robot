@@ -251,7 +251,7 @@ int main(int argc, char* argv[]) {
             } catch (const std::exception& ex) {
                 std::cerr << "[Gesture] Loop exception: " << ex.what() << "\n";
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(180));
+            std::this_thread::sleep_for(std::chrono::milliseconds(240));
         }
     });
 
@@ -259,6 +259,9 @@ int main(int argc, char* argv[]) {
     std::thread vision_thread([&]() {
         uint64_t last_seq = 0;
         int frame_idx = 0;
+        double measured_track_fps = 0.0;
+        auto track_t0 = std::chrono::steady_clock::now();
+        int track_cnt = 0;
         auto last_bt_tel = std::chrono::steady_clock::now();
         auto last_idle_tel = std::chrono::steady_clock::now() - std::chrono::seconds(1);
 
@@ -295,6 +298,8 @@ int main(int argc, char* argv[]) {
             snap.hcsr04_hw = ultrasonic.is_hardware_active();
             snap.hc05_hw = bt.is_connected();
             snap.camera_open = camera.is_camera_open();
+            snap.camera_fps = camera.measured_fps();
+            snap.tracking_fps = measured_track_fps;
             snap.enrolled_faces = face_engine.list_enrolled_names();
             return snap;
         };
@@ -303,7 +308,7 @@ int main(int argc, char* argv[]) {
             try {
             cv::Mat frame;
             uint64_t seq = 0;
-            if (!camera.get_latest_frame(frame, seq) || seq == last_seq) {
+            if (!camera.wait_for_frame(frame, last_seq, seq, 45)) {
                 if (!camera.is_camera_open()) {
                     neck.update_tracking(0.0, 0.0, false);
                 }
@@ -315,14 +320,21 @@ int main(int argc, char* argv[]) {
                     std::lock_guard<std::mutex> lock(ui_mu);
                     ui_snap = snap;
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(15));
                 continue;
             }
             last_seq = seq;
             ++frame_idx;
+            ++track_cnt;
+            const auto now_track = std::chrono::steady_clock::now();
+            const double track_sec = std::chrono::duration<double>(now_track - track_t0).count();
+            if (track_sec >= 2.0) {
+                measured_track_fps = static_cast<double>(track_cnt) / track_sec;
+                track_cnt = 0;
+                track_t0 = now_track;
+            }
 
-            // Run face recognition every 4 frames (~130 ms) + instant first-frame match in FaceEngine
-            const bool run_rec = (frame_idx % 4 == 0);
+            // Run SFace every 8 frames (~260ms) when already tracking, plus instant frame-0 recognition
+            const bool run_rec = (frame_idx % 8 == 0);
             FaceAnalysisResult face_res = face_engine.analyze(frame, run_rec);
 
             neck.update_tracking(face_res.norm_err_x, face_res.norm_err_y, face_res.has_human);
@@ -359,8 +371,10 @@ int main(int argc, char* argv[]) {
             TelemetrySnapshot snap = build_snapshot();
 
             server.update_telemetry(snap);
-            if (frame_idx % 3 == 0) {
-                server.update_preview_frame(vis);
+            if (frame_idx % 6 == 0) {
+                cv::Mat preview_small;
+                cv::resize(vis, preview_small, cv::Size(480, 360), 0, 0, cv::INTER_NEAREST);
+                server.update_preview_frame(preview_small);
             }
 
             {

@@ -266,7 +266,7 @@ void ChestDashboard::update_frame_and_telemetry(const cv::Mat& annotated_bgr,
             cam_view_->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
     }
 
-    QString hw = QString("Mode: %1 (%2)\nPCA9685: %3\n%4 Base: %5\nHC-SR04: %6\nHC-05 BT: %7\nCamera: %8\nPan/Tilt: %9° / %10°\nGesture: %11")
+    QString hw = QString("Mode: %1 (%2)\nPCA9685: %3\n%4 Base: %5\nHC-SR04: %6\nHC-05 BT: %7\nCamera: %8 (%9/%10 FPS)\nPan/Tilt: %11° / %12°\nGesture: %13")
                      .arg(snap.autonomous_mode ? "AUTONOMOUS" : "MANUAL")
                      .arg(QString::fromStdString(snap.autonomous_phase))
                      .arg(snap.pca_hw ? "Hardware" : "Simulated")
@@ -275,6 +275,8 @@ void ChestDashboard::update_frame_and_telemetry(const cv::Mat& annotated_bgr,
                      .arg(snap.hcsr04_hw ? "Hardware" : "Simulated")
                      .arg(snap.hc05_hw ? "Connected" : "Waiting UART")
                      .arg(snap.camera_open ? "Live" : "Searching...")
+                     .arg(snap.camera_fps, 0, 'f', 1)
+                     .arg(snap.tracking_fps, 0, 'f', 1)
                      .arg(snap.pan_deg, 0, 'f', 1)
                      .arg(snap.tilt_deg, 0, 'f', 1)
                      .arg(QString::fromStdString(snap.hand_gesture));

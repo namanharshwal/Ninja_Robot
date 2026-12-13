@@ -1,9 +1,13 @@
 #include "ninja_robot/vision/CameraManager.hpp"
 
 #include <chrono>
+#include <fcntl.h>
 #include <fstream>
 #include <iostream>
+#include <linux/videodev2.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace ninja_robot {
 
@@ -36,6 +40,16 @@ int find_available_video_index(int preferred, int start_offset = 0) {
     }
     return -1;
 }
+void lock_uvc_constant_fps(int idx) {
+    const std::string dev = "/dev/video" + std::to_string(idx);
+    int fd = ::open(dev.c_str(), O_RDWR | O_NONBLOCK);
+    if (fd < 0) return;
+    v4l2_control ctrl{};
+    ctrl.id = V4L2_CID_EXPOSURE_AUTO_PRIORITY;
+    ctrl.value = 0;  // Keep full 30 FPS even in indoor lighting
+    (void)::ioctl(fd, VIDIOC_S_CTRL, &ctrl);
+    ::close(fd);
+}
 }  // namespace
 
 CameraManager::CameraManager(const RobotConfig& cfg) : cfg_(cfg) {}
@@ -53,6 +67,7 @@ bool CameraManager::start() {
 
 void CameraManager::stop() {
     running_.store(false);
+    frame_cv_.notify_all();
     if (worker_.joinable()) {
         worker_.join();
     }
@@ -67,6 +82,19 @@ bool CameraManager::get_latest_frame(cv::Mat& out_bgr, uint64_t& out_seq) const 
     if (latest_frame_.empty()) return false;
     latest_frame_.copyTo(out_bgr);
     out_seq = frame_seq_.load();
+    return true;
+}
+
+bool CameraManager::wait_for_frame(cv::Mat& out_bgr, uint64_t last_seq,
+                                   uint64_t& out_seq, int timeout_ms) const {
+    std::unique_lock<std::mutex> lock(mu_);
+    frame_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&]() {
+        return !running_.load() || frame_seq_.load() != last_seq;
+    });
+    if (!running_.load() || latest_frame_.empty()) return false;
+    out_seq = frame_seq_.load();
+    if (out_seq == last_seq) return false;
+    latest_frame_.copyTo(out_bgr);
     return true;
 }
 
@@ -97,10 +125,12 @@ void CameraManager::capture_loop() {
                 cap_.set(cv::CAP_PROP_FRAME_HEIGHT, cfg_.camera_height);
                 cap_.set(cv::CAP_PROP_FPS, cfg_.camera_fps);
                 cap_.set(cv::CAP_PROP_BUFFERSIZE, 1);
+                lock_uvc_constant_fps(vid_idx);
                 camera_open_.store(true);
                 std::cout << "[Camera] Opened /dev/video" << vid_idx << " ("
                           << cap_.get(cv::CAP_PROP_FRAME_WIDTH) << "x"
-                          << cap_.get(cv::CAP_PROP_FRAME_HEIGHT) << ")\n";
+                          << cap_.get(cv::CAP_PROP_FRAME_HEIGHT) << " @ "
+                          << cap_.get(cv::CAP_PROP_FPS) << " FPS, constant-FPS lock ON)\n";
             } else {
                 camera_open_.store(false);
                 probe_offset = (vid_idx + 1) % 9;
@@ -135,7 +165,29 @@ void CameraManager::capture_loop() {
             latest_frame_ = std::move(frame);
         }
         frame_seq_.fetch_add(1);
+        frame_cv_.notify_all();
+
+        static auto fps_t0 = std::chrono::steady_clock::now();
+        static int fps_cnt = 0;
+        ++fps_cnt;
+        const auto now_fps = std::chrono::steady_clock::now();
+        const double elapsed_s = std::chrono::duration<double>(now_fps - fps_t0).count();
+        if (elapsed_s >= 2.0) {
+            fps_.store(static_cast<double>(fps_cnt) / elapsed_s);
+            fps_cnt = 0;
+            fps_t0 = now_fps;
+        }
     }
 }
 
+void lock_uvc_constant_fps(int idx) {
+    const std::string dev = "/dev/video" + std::to_string(idx);
+    int fd = ::open(dev.c_str(), O_RDWR | O_NONBLOCK);
+    if (fd < 0) return;
+    v4l2_control ctrl{};
+    ctrl.id = V4L2_CID_EXPOSURE_AUTO_PRIORITY;
+    ctrl.value = 0;  // Keep full 30 FPS even in indoor lighting
+    (void)::ioctl(fd, VIDIOC_S_CTRL, &ctrl);
+    ::close(fd);
+}
 }  // namespace ninja_robot

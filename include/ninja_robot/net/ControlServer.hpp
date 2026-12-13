@@ -40,6 +40,8 @@ struct TelemetrySnapshot {
     bool hcsr04_hw = false;
     bool hc05_hw = false;
     bool camera_open = false;
+    double camera_fps = 0.0;
+    double tracking_fps = 0.0;
     std::vector<std::string> enrolled_faces;
     std::vector<RemoteTranscriptLine> transcript;
 };

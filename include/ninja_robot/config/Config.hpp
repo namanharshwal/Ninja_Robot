@@ -51,7 +51,7 @@ struct RobotConfig {
     // PCA9685
     std::string i2c_device = "/dev/i2c-1";
     int i2c_address = 0x40;
-    int pwm_freq_hz = 50;
+    int pwm_freq_hz = 60;
     int servo_min_us = 500;
     int servo_max_us = 2500;
 
@@ -66,12 +66,12 @@ struct RobotConfig {
     double tilt_min_deg = 55.0;
     double tilt_max_deg = 125.0;
     bool tilt_invert = true;
-    double kp_pan = 82.0;
-    double kd_pan = 6.5;
-    double kp_tilt = 88.0;
-    double kd_tilt = 6.0;
-    double neck_deadband = 0.015;
-    double max_slew_deg_per_sec = 360.0;
+    double kp_pan = 145.0;
+    double kd_pan = 8.5;
+    double kp_tilt = 155.0;
+    double kd_tilt = 8.0;
+    double neck_deadband = 0.008;
+    double max_slew_deg_per_sec = 650.0;
     double idle_recenter_sec = 6.0;
     bool scan_when_idle = true;
     double scan_after_sec = 2.0;

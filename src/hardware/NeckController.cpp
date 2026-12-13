@@ -114,23 +114,23 @@ void NeckController::control_loop() {
         const double db = std::max(0.005, cfg_.neck_deadband);
         if (ae <= db) return 0.0;
         const double lin = (ae - db) / (1.0 - db);
-        const double curved = 0.72 * lin + 0.28 * lin * lin;
+        const double curved = 0.85 * lin + 0.15 * lin * lin;
         return (e > 0.0) ? curved : -curved;
     };
 
     while (running_.load()) {
         std::unique_lock<std::mutex> lock(mu_);
-        cv_.wait_for(lock, std::chrono::milliseconds(18),
+        cv_.wait_for(lock, std::chrono::milliseconds(12),
                      [&] { return !running_.load() || new_measurement_; });
         if (!running_.load()) break;
 
         const auto now = std::chrono::steady_clock::now();
         double dt = std::chrono::duration<double>(now - last_step).count();
-        if (dt < 0.014) {
-            // Rate-limit to PCA9685 50-65 Hz hardware cadence
+        if (dt < 0.010) {
+            // Rate-limit to ~85-100 Hz loop feeding 60 Hz PCA9685 smoothly
             new_measurement_ = false;
             lock.unlock();
-            std::this_thread::sleep_for(std::chrono::milliseconds(14 - static_cast<int>(dt * 1000.0)));
+            std::this_thread::sleep_for(std::chrono::milliseconds(10 - static_cast<int>(dt * 1000.0)));
             continue;
         }
         last_step = now;
@@ -189,17 +189,20 @@ void NeckController::control_loop() {
             if (pan_invert_.load()) desired_vel_pan = -desired_vel_pan;
             if (tilt_invert_.load()) desired_vel_tilt = -desired_vel_tilt;
 
-            // Anti-stiction feedforward overcomes static gear & camera-weight friction cleanly on tilt
-            if (ey != 0.0 && std::abs(vel_tilt_) < 12.0 && std::abs(desired_vel_tilt) > 2.0) {
-                desired_vel_tilt += std::copysign(14.0, desired_vel_tilt);
+            // Anti-stiction feedforward overcomes static gear & camera-weight friction instantaneously
+            if (ex != 0.0 && std::abs(vel_pan_) < 8.0 && std::abs(desired_vel_pan) > 1.5) {
+                desired_vel_pan += std::copysign(8.0, desired_vel_pan);
+            }
+            if (ey != 0.0 && std::abs(vel_tilt_) < 14.0 && std::abs(desired_vel_tilt) > 1.5) {
+                desired_vel_tilt += std::copysign(18.0, desired_vel_tilt);
             }
 
-            err_vx_ *= 0.85;
-            err_vy_ *= 0.85;
+            err_vx_ *= 0.82;
+            err_vy_ *= 0.82;
 
-            // Fast, jitter-free velocity blend synchronized across both servos
-            vel_pan_ = 0.20 * vel_pan_ + 0.80 * desired_vel_pan;
-            vel_tilt_ = 0.20 * vel_tilt_ + 0.80 * desired_vel_tilt;
+            // Near-zero-lag velocity blend synchronized across both servos
+            vel_pan_ = 0.12 * vel_pan_ + 0.88 * desired_vel_pan;
+            vel_tilt_ = 0.12 * vel_tilt_ + 0.88 * desired_vel_tilt;
 
             vel_pan_ = std::clamp(vel_pan_, -cfg_.max_slew_deg_per_sec, cfg_.max_slew_deg_per_sec);
             vel_tilt_ = std::clamp(vel_tilt_, -cfg_.max_slew_deg_per_sec, cfg_.max_slew_deg_per_sec);

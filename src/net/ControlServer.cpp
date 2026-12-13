@@ -207,6 +207,8 @@ void ControlServer::handle_client(int client_fd) {
             {"right_speed", s.right_speed},
             {"motion_state", s.motion_state},
             {"motor_driver", s.motor_driver},
+            {"camera_fps", s.camera_fps},
+            {"tracking_fps", s.tracking_fps},
             {"hardware", {
                 {"pca9685", s.pca_hw},
                 {"zk5ad", s.l298n_hw},

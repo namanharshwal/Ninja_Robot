@@ -30,7 +30,7 @@
   "pca9685": {
     "i2c_device": "/dev/i2c-1",
     "i2c_address": 64,
-    "pwm_freq_hz": 50,
+    "pwm_freq_hz": 60,
     "servo_min_us": 500,
     "servo_max_us": 2500
   },
@@ -45,12 +45,12 @@
     "tilt_min_deg": 35.0,
     "tilt_max_deg": 95.0,
     "tilt_invert": true,
-    "kp_pan": 82.0,
-    "kd_pan": 6.5,
-    "kp_tilt": 88.0,
-    "kd_tilt": 6.0,
-    "deadband": 0.015,
-    "max_slew_deg_per_sec": 360.0,
+    "kp_pan": 145.0,
+    "kd_pan": 8.5,
+    "kp_tilt": 155.0,
+    "kd_tilt": 8.0,
+    "deadband": 0.008,
+    "max_slew_deg_per_sec": 650.0,
     "idle_recenter_sec": 6.0,
     "scan_when_idle": true,
     "scan_after_sec": 2.0
