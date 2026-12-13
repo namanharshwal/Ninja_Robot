@@ -81,11 +81,6 @@ bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
     curl_mime_name(part_model, "model");
     curl_mime_data(part_model, cfg_.together_stt_model.c_str(), CURL_ZERO_TERMINATED);
 
-    curl_mimepart* part_prompt = curl_mime_addpart(mime);
-    curl_mime_name(part_prompt, "prompt");
-    curl_mime_data(part_prompt, "Namaste Anushka, Rajkumar ji. Hindi aur English conversation.",
-                   CURL_ZERO_TERMINATED);
-
     curl_easy_setopt(curl, CURLOPT_URL, "https://api.together.xyz/v1/audio/transcriptions");
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "NinjaRobot/1.0");
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
@@ -192,7 +187,9 @@ bool TogetherClient::chat_reply(const std::vector<ChatMessage>& history,
 
     std::string sys_prompt =
         "You are " + cfg_.robot_name +
-        ", an intelligent, warm, expressive female humanoid assistant built for schools, labs, and visitors. "
+        ", an intelligent, warm, expressive female humanoid robot built on Raspberry Pi 4B for schools, labs, and visitors. "
+        "Your actual hardware: 1 USB HD camera, USB microphone and speaker, 2-axis PCA9685 neck servos for face tracking, "
+        "dual arm gesture servos, L298N wheeled base, HC-05 Bluetooth, and front HC-SR04 ultrasonic sensor (no touch sensors). "
         "Respond naturally like a smart human in 1 to 3 crisp spoken sentences suitable for voice playback "
         "(never mention tags or formatting). "
         "LANGUAGE & ACCENT SWITCHING RULES (STRICT):\n"

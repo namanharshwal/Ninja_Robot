@@ -16,6 +16,7 @@
 #include <openssl/ssl.h>
 #include <sstream>
 #include <sys/socket.h>
+#include <thread>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -573,15 +574,19 @@ bool EdgeTTSClient::synthesize_mp3(const std::string& text, std::vector<uint8_t>
 
     int status = 0;
     std::string server_date;
-    bool ok = fetch_from_edge_ws(text, active_voice, out_mp3, out_error, status, server_date);
-    if (!ok && status == 403 && !server_date.empty()) {
-        const double server_ts = parse_http_date(server_date);
-        if (server_ts > 0.0) {
-            const double local_ts =
-                std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-            clock_skew_sec_ = server_ts - local_ts;
-            ok = fetch_from_edge_ws(text, active_voice, out_mp3, out_error, status, server_date);
+    bool ok = false;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        ok = fetch_from_edge_ws(text, active_voice, out_mp3, out_error, status, server_date);
+        if (ok) break;
+        if (status == 403 && !server_date.empty()) {
+            const double server_ts = parse_http_date(server_date);
+            if (server_ts > 0.0) {
+                const double local_ts =
+                    std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+                clock_skew_sec_ = server_ts - local_ts;
+            }
         }
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
 
     if (ok && use_cache && !out_mp3.empty()) {

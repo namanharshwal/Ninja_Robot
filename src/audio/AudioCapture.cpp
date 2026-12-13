@@ -144,8 +144,12 @@ void AudioCapture::capture_loop() {
     std::deque<std::vector<int16_t>> preroll;
     std::vector<int16_t> utterance;
     bool in_speech = false;
+    int onset_chunks = 0;
     int silent_chunks = 0;
     int speech_chunks = 0;
+    int voiced_chunks = 0;
+    double sum_voiced_rms = 0.0;
+    double peak_rms = 0.0;
 
     // 1st-order DC-blocking high-pass filter + adaptive room noise floor tracker
     double hp_prev_x = 0.0;
@@ -178,15 +182,6 @@ void AudioCapture::capture_loop() {
         }
         if (rc == 0) continue;
 
-        if (muted_.load()) {
-            in_speech = false;
-            speech_active_.store(false);
-            current_rms_.store(0.0);
-            utterance.clear();
-            preroll.clear();
-            continue;
-        }
-
         double sum_sq = 0.0;
         for (snd_pcm_sframes_t i = 0; i < rc; ++i) {
             const double x = static_cast<double>(chunk[static_cast<size_t>(i)]) / 32768.0;
@@ -198,6 +193,21 @@ void AudioCapture::capture_loop() {
             clean_chunk[static_cast<size_t>(i)] = static_cast<int16_t>(s_clamped);
         }
         const double rms = std::sqrt(sum_sq / static_cast<double>(rc));
+
+        if (muted_.load()) {
+            in_speech = false;
+            onset_chunks = 0;
+            voiced_chunks = 0;
+            speech_chunks = 0;
+            silent_chunks = 0;
+            sum_voiced_rms = 0.0;
+            peak_rms = 0.0;
+            speech_active_.store(false);
+            current_rms_.store(0.0);
+            utterance.clear();
+            preroll.clear();
+            continue;
+        }
         current_rms_.store(rms);
 
         // Initial 0.5s room noise floor calibration
@@ -209,23 +219,31 @@ void AudioCapture::capture_loop() {
             continue;
         }
 
-        const double start_thresh = std::max(cfg_.vad_rms_threshold, noise_floor * 2.1);
-        const double cont_thresh = std::max(cfg_.vad_rms_threshold * 0.75, noise_floor * 1.45);
+        const double start_thresh = std::max(cfg_.vad_rms_threshold, noise_floor * 3.0);
+        const double cont_thresh = std::max(cfg_.vad_rms_threshold * 0.72, noise_floor * 1.8);
         const bool is_loud = in_speech ? (rms >= cont_thresh) : (rms >= start_thresh);
 
         if (!in_speech) {
             // Track slow ambient noise floor shifts when quiet
             if (rms < start_thresh) {
                 noise_floor = 0.96 * noise_floor + 0.04 * rms;
+                onset_chunks = 0;
+            } else {
+                ++onset_chunks;
             }
             preroll.emplace_back(clean_chunk.begin(), clean_chunk.begin() + rc);
             if (preroll.size() > preroll_chunks) preroll.pop_front();
 
-            if (is_loud) {
+            // Require 2 consecutive loud chunks (40ms sustained speech) to ignore impulsive clicks
+            if (onset_chunks >= 2) {
                 in_speech = true;
+                onset_chunks = 0;
                 speech_active_.store(true);
                 silent_chunks = 0;
                 speech_chunks = 0;
+                voiced_chunks = 2;
+                sum_voiced_rms = rms * 2.0;
+                peak_rms = rms;
                 utterance.clear();
                 for (const auto& p : preroll) {
                     utterance.insert(utterance.end(), p.begin(), p.end());
@@ -237,6 +255,9 @@ void AudioCapture::capture_loop() {
             ++speech_chunks;
             if (is_loud) {
                 silent_chunks = 0;
+                ++voiced_chunks;
+                sum_voiced_rms += rms;
+                peak_rms = std::max(peak_rms, rms);
             } else {
                 ++silent_chunks;
             }
@@ -245,16 +266,29 @@ void AudioCapture::capture_loop() {
                 in_speech = false;
                 speech_active_.store(false);
 
-                // Ignore ultra-short accidental clicks (< 300ms active)
-                if (speech_chunks >= 15 && on_utterance_) {
-                    std::cout << "[AudioCapture] Speech captured (" << (speech_chunks * 20)
-                              << " ms, rms=" << rms << ", floor=" << noise_floor << ")\n";
+                // Trim excess trailing silence tail down to ~160ms
+                if (silent_chunks > 8) {
+                    const size_t trim_samples = static_cast<size_t>(silent_chunks - 8) * static_cast<size_t>(rc);
+                    if (utterance.size() > trim_samples) {
+                        utterance.resize(utterance.size() - trim_samples);
+                    }
+                }
+
+                const double avg_voiced = (voiced_chunks > 0) ? (sum_voiced_rms / voiced_chunks) : 0.0;
+                // Require at least 120ms of active speech + peak above threshold to trigger STT
+                if (voiced_chunks >= 6 && peak_rms >= start_thresh * 1.15 && on_utterance_) {
+                    std::cout << "[AudioCapture] Speech captured (voiced=" << (voiced_chunks * 20)
+                              << "ms, peak=" << peak_rms << ", avg=" << avg_voiced
+                              << ", floor=" << noise_floor << ")\n";
                     auto wav = encode_wav(utterance, rate);
                     on_utterance_(std::move(wav));
                 }
                 utterance.clear();
                 silent_chunks = 0;
                 speech_chunks = 0;
+                voiced_chunks = 0;
+                sum_voiced_rms = 0.0;
+                peak_rms = 0.0;
             }
         }
     }
