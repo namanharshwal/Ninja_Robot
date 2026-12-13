@@ -90,6 +90,23 @@ int main(int argc, char* argv[]) {
     TogetherClient together(cfg);
     ConversationManager convo(cfg, mic, speaker, tts, together, arms, base, neck);
 
+    auto enroll_face_cb = [&](const std::string& name) -> std::pair<bool, std::string> {
+        std::string last_err = "Camera frame not available yet";
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            cv::Mat frame;
+            uint64_t seq = 0;
+            if (camera.get_latest_frame(frame, seq)) {
+                if (face_engine.enroll_face(name, frame, last_err)) {
+                    return {true, "Enrolled lightweight identity for " + name};
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+        return {false, last_err};
+    };
+
+    convo.set_enroll_face_callback(enroll_face_cb);
+
     mic.set_utterance_callback([&](std::vector<uint8_t> wav) {
         convo.submit_utterance_wav(std::move(wav));
     });
@@ -130,16 +147,7 @@ int main(int argc, char* argv[]) {
 
     ControlServer server(cfg);
     server.set_command_callback(dispatch_remote_cmd);
-    server.set_enroll_callback([&](const std::string& name) -> std::pair<bool, std::string> {
-        cv::Mat frame;
-        uint64_t seq = 0;
-        if (!camera.get_latest_frame(frame, seq)) {
-            return {false, "Camera frame not available yet"};
-        }
-        std::string err;
-        bool ok = face_engine.enroll_face(name, frame, err);
-        return {ok, ok ? ("Enrolled face for " + name) : err};
-    });
+    server.set_enroll_callback(enroll_face_cb);
     server.set_delete_face_callback([&](const std::string& name) {
         return face_engine.delete_face(name);
     });

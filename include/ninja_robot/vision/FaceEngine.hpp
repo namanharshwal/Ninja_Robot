@@ -56,6 +56,7 @@ private:
     cv::Ptr<cv::FaceRecognizerSF> recognizer_;
     cv::Size last_input_size_{0, 0};
 
+    mutable std::mutex engine_mu_;
     mutable std::mutex db_mu_;
     std::vector<EnrolledFace> db_;
     bool ready_ = false;

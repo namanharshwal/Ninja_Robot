@@ -46,6 +46,7 @@ bool FaceEngine::init() {
 FaceAnalysisResult FaceEngine::analyze(const cv::Mat& frame_bgr, bool run_recognition) {
     FaceAnalysisResult res;
     if (!ready_ || frame_bgr.empty() || !detector_) return res;
+    std::lock_guard<std::mutex> eng_lock(engine_mu_);
 
     // Run YuNet at half resolution (320x240) for ~3x faster Pi 4 CPU tracking (~25-30 FPS)
     cv::Mat det_input;
@@ -142,7 +143,14 @@ bool FaceEngine::enroll_face(const std::string& name, const cv::Mat& frame_bgr, 
         out_error = "Face recognition engine not initialized";
         return false;
     }
-    if (name.empty()) {
+    std::string clean_name = name;
+    while (!clean_name.empty() && std::isspace(static_cast<unsigned char>(clean_name.front()))) {
+        clean_name.erase(clean_name.begin());
+    }
+    while (!clean_name.empty() && std::isspace(static_cast<unsigned char>(clean_name.back()))) {
+        clean_name.pop_back();
+    }
+    if (clean_name.empty()) {
         out_error = "Name cannot be empty";
         return false;
     }
@@ -151,52 +159,76 @@ bool FaceEngine::enroll_face(const std::string& name, const cv::Mat& frame_bgr, 
         return false;
     }
 
-    if (frame_bgr.size() != last_input_size_) {
-        detector_->setInputSize(frame_bgr.size());
-        last_input_size_ = frame_bgr.size();
-    }
-
-    cv::Mat faces_mat;
-    detector_->detect(frame_bgr, faces_mat);
-    if (faces_mat.empty() || faces_mat.rows == 0) {
-        out_error = "No face detected in frame; look directly at the camera";
-        return false;
-    }
-
-    int best_row = 0;
-    float best_area = 0.0f;
-    for (int i = 0; i < faces_mat.rows; ++i) {
-        float area = faces_mat.at<float>(i, 2) * faces_mat.at<float>(i, 3);
-        if (area > best_area) {
-            best_area = area;
-            best_row = i;
-        }
-    }
-
     cv::Mat aligned;
-    recognizer_->alignCrop(frame_bgr, faces_mat.row(best_row), aligned);
-    cv::Mat feat;
-    recognizer_->feature(aligned, feat);
-    cv::Mat feat_flat = feat.reshape(1, 1);
+    cv::Mat feat_flat;
+    {
+        std::lock_guard<std::mutex> eng_lock(engine_mu_);
+        if (frame_bgr.size() != last_input_size_) {
+            detector_->setInputSize(frame_bgr.size());
+            last_input_size_ = frame_bgr.size();
+        }
+
+        cv::Mat faces_mat;
+        detector_->detect(frame_bgr, faces_mat);
+        if (faces_mat.empty() || faces_mat.rows == 0) {
+            out_error = "No face detected in frame; look directly at the camera";
+            return false;
+        }
+
+        int best_row = 0;
+        float best_area = 0.0f;
+        for (int i = 0; i < faces_mat.rows; ++i) {
+            float area = faces_mat.at<float>(i, 2) * faces_mat.at<float>(i, 3);
+            if (area > best_area) {
+                best_area = area;
+                best_row = i;
+            }
+        }
+
+        recognizer_->alignCrop(frame_bgr, faces_mat.row(best_row), aligned);
+        cv::Mat feat;
+        recognizer_->feature(aligned, feat);
+        feat_flat = feat.reshape(1, 1).clone();
+    }
 
     EnrolledFace entry;
-    entry.name = name;
+    entry.name = clean_name;
     entry.embedding.assign(feat_flat.ptr<float>(), feat_flat.ptr<float>() + feat_flat.cols);
 
+    size_t total_faces = 0;
     {
         std::lock_guard<std::mutex> lock(db_mu_);
-        db_.push_back(std::move(entry));
+        auto to_low = [](std::string s) {
+            std::transform(s.begin(), s.end(), s.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return s;
+        };
+        const std::string target_low = to_low(clean_name);
+        bool updated = false;
+        for (auto& existing : db_) {
+            if (to_low(existing.name) == target_low) {
+                existing.name = clean_name;
+                existing.embedding = entry.embedding;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            db_.push_back(std::move(entry));
+        }
         if (!save_database()) {
             out_error = "Failed writing faces database";
             return false;
         }
+        total_faces = db_.size();
     }
 
-    // Save thumbnail preview
+    // Save lightweight 112x112 aligned preview thumbnail
     fs::path dir = fs::path(cfg_.faces_db_path).parent_path();
     fs::create_directories(dir);
-    cv::imwrite((dir / (name + ".jpg")).string(), aligned);
-    std::cout << "[FaceEngine] Enrolled face for '" << name << "'\n";
+    cv::imwrite((dir / (clean_name + ".jpg")).string(), aligned);
+    std::cout << "[FaceEngine] Saved lightweight SFace identity for '" << clean_name << "' ("
+              << total_faces << " total)\n";
     return true;
 }
 

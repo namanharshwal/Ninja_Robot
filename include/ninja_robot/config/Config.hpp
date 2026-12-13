@@ -70,9 +70,11 @@ struct RobotConfig {
     double kd_pan = 6.0;
     double kp_tilt = 22.0;
     double kd_tilt = 5.0;
-    double neck_deadband = 0.06;
-    double max_slew_deg_per_sec = 110.0;
+    double neck_deadband = 0.015;
+    double max_slew_deg_per_sec = 300.0;
     double idle_recenter_sec = 6.0;
+    bool scan_when_idle = true;
+    double scan_after_sec = 2.0;
 
     // Arms (4 servos)
     int left_shoulder_channel = 2;

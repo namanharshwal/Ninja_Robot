@@ -73,8 +73,8 @@ std::vector<uint8_t> AudioCapture::encode_wav(const std::vector<int16_t>& sample
     }
     std::vector<int16_t> scaled;
     const std::vector<int16_t>* src = &samples;
-    if (max_abs > 120 && max_abs < 12000) {
-        const double gain = std::min(6.0, 14000.0 / static_cast<double>(max_abs));
+    if (max_abs > 400 && max_abs < 12000) {
+        const double gain = std::min(2.5, 14000.0 / static_cast<double>(max_abs));
         scaled.resize(samples.size());
         for (size_t i = 0; i < samples.size(); ++i) {
             scaled[i] = static_cast<int16_t>(
@@ -292,8 +292,10 @@ void AudioCapture::capture_loop() {
                 }
 
                 const double avg_voiced = (voiced_chunks > 0) ? (sum_voiced_rms / voiced_chunks) : 0.0;
-                // Require at least 100ms of active speech + peak above threshold to trigger STT
-                if (voiced_chunks >= 5 && peak_rms >= start_thresh * 1.08 && on_utterance_) {
+                const double min_peak = std::max(0.028, start_thresh * 1.25);
+                const double min_avg = std::max(0.016, noise_floor * 2.5);
+                // Require at least 100ms of clear speech energy above room noise to trigger STT
+                if (voiced_chunks >= 5 && peak_rms >= min_peak && avg_voiced >= min_avg && on_utterance_) {
                     std::cout << "[AudioCapture] Speech captured (voiced=" << (voiced_chunks * 20)
                               << "ms, peak=" << peak_rms << ", avg=" << avg_voiced
                               << ", floor=" << noise_floor << ")\n";

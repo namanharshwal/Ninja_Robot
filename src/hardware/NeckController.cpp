@@ -121,7 +121,20 @@ void NeckController::control_loop() {
 
         if (!target_visible_) {
             const double away_sec = std::chrono::duration<double>(now - last_seen_).count();
-            if (away_sec > cfg_.idle_recenter_sec) {
+            if (cfg_.scan_when_idle && away_sec > cfg_.scan_after_sec) {
+                scan_phase_ += dt;
+                const double pan_span = std::max(10.0, (cfg_.pan_max_deg - cfg_.pan_min_deg) * 0.42);
+                const double tilt_span = std::max(8.0, (cfg_.tilt_max_deg - cfg_.tilt_min_deg) * 0.24);
+                const double scan_pan = cfg_.pan_center_deg + pan_span * std::sin(0.75 * scan_phase_);
+                const double scan_tilt = cfg_.tilt_center_deg + tilt_span * std::sin(1.45 * scan_phase_ + 0.5);
+                const double dp = std::clamp(scan_pan - pan_deg_, -38.0 * dt, 38.0 * dt);
+                const double dy = std::clamp(scan_tilt - tilt_deg_, -26.0 * dt, 26.0 * dt);
+                if (std::abs(dp) > 0.03 || std::abs(dy) > 0.03) {
+                    pan_deg_ = std::clamp(pan_deg_ + dp, cfg_.pan_min_deg, cfg_.pan_max_deg);
+                    tilt_deg_ = std::clamp(tilt_deg_ + dy, cfg_.tilt_min_deg, cfg_.tilt_max_deg);
+                    apply_locked(false);
+                }
+            } else if (!cfg_.scan_when_idle && away_sec > cfg_.idle_recenter_sec) {
                 const double step_limit = 55.0 * dt;
                 const double dp = std::clamp(cfg_.pan_center_deg - pan_deg_, -step_limit, step_limit);
                 const double dy = std::clamp(cfg_.tilt_center_deg - tilt_deg_, -step_limit, step_limit);
@@ -136,6 +149,7 @@ void NeckController::control_loop() {
             err_vx_ = 0.0;
             err_vy_ = 0.0;
         } else {
+            scan_phase_ = 0.0;
             const double ex = shape_err(target_err_x_);
             const double ey = shape_err(target_err_y_);
 

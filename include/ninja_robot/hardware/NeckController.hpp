@@ -57,6 +57,7 @@ private:
     double err_vy_ = 0.0;
     double vel_pan_ = 0.0;
     double vel_tilt_ = 0.0;
+    double scan_phase_ = 0.0;
     bool target_visible_ = false;
     bool new_measurement_ = false;
     std::chrono::steady_clock::time_point last_seen_;

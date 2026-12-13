@@ -70,6 +70,9 @@ public:
     void set_state_callback(std::function<void(RobotState, const std::string&)> cb) {
         on_state_ = std::move(cb);
     }
+    void set_enroll_face_callback(std::function<std::pair<bool, std::string>(const std::string&)> cb) {
+        on_enroll_face_ = std::move(cb);
+    }
 
 private:
     struct TaskItem {
@@ -106,6 +109,7 @@ private:
     mutable std::mutex state_mu_;
     std::string active_user_;
     std::string preferred_lang_;
+    bool awaiting_name_ = false;
     std::chrono::steady_clock::time_point last_activity_;
     std::chrono::steady_clock::time_point last_face_seen_;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> last_greeted_;
@@ -122,6 +126,7 @@ private:
 
     std::function<void(double)> on_amp_;
     std::function<void(RobotState, const std::string&)> on_state_;
+    std::function<std::pair<bool, std::string>(const std::string&)> on_enroll_face_;
 };
 
 }  // namespace ninja_robot

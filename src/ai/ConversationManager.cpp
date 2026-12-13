@@ -149,14 +149,17 @@ void ConversationManager::on_face_observation(bool any_face_visible, const std::
             face_triggered_session_.store(true);
             should_greet = true;
             if (!recognized_name.empty()) {
-                greet_text = "नमस्ते " + recognized_name + " जी, मैं आपकी क्या मदद कर सकती हूँ?";
+                awaiting_name_ = false;
+                greet_text = "नमस्ते " + recognized_name + " जी! फिर से मिलकर अच्छा लगा। बताइए, मैं आपकी क्या मदद कर सकती हूँ?";
             } else {
+                awaiting_name_ = true;
                 greet_text = "नमस्ते! मैं " + cfg_.robot_name +
-                             " हूँ। बताइए, मैं आपकी क्या मदद कर सकती हूँ?";
+                             " हूँ। आपका नाम क्या है, ताकि मैं आपको पहचान कर याद रख सकूँ?";
             }
         } else if (state_.load() == RobotState::ActiveListening && active_user_.empty() &&
                    !recognized_name.empty()) {
             active_user_ = recognized_name;
+            awaiting_name_ = false;
         }
     }
 
@@ -199,7 +202,7 @@ void ConversationManager::on_hand_gesture(const std::string& gesture_label) {
 
 void ConversationManager::submit_utterance_wav(std::vector<uint8_t> wav) {
     std::lock_guard<std::mutex> lock(q_mu_);
-    if (queue_.size() >= 4) queue_.pop_front();
+    while (queue_.size() >= 2) queue_.pop_front();
     TaskItem item;
     item.kind = TaskItem::Kind::UtteranceWav;
     item.wav = std::move(wav);
@@ -239,6 +242,7 @@ void ConversationManager::force_wake(bool active) {
     } else {
         active_user_.clear();
         preferred_lang_.clear();
+        awaiting_name_ = false;
         history_.clear();
         state_.store(RobotState::Idle);
         if (on_state_) on_state_(RobotState::Idle, "");
@@ -326,6 +330,27 @@ void ConversationManager::execute_commands(const std::vector<std::string>& cmds)
         else if (c == "GESTURE_HELLO") arms_.trigger_gesture(ArmGesture::Hello);
         else if (c == "GESTURE_NAMASTE") arms_.trigger_gesture(ArmGesture::Namaste);
         else if (c == "GESTURE_WOW") arms_.trigger_gesture(ArmGesture::Wow);
+        else if (c.rfind("ENROLL:", 0) == 0 && on_enroll_face_) {
+            std::string ename = c.substr(7);
+            while (!ename.empty() && std::isspace(static_cast<unsigned char>(ename.front()))) {
+                ename.erase(ename.begin());
+            }
+            while (!ename.empty() && std::isspace(static_cast<unsigned char>(ename.back()))) {
+                ename.pop_back();
+            }
+            if (!ename.empty()) {
+                auto [ok, msg] = on_enroll_face_(ename);
+                if (ok) {
+                    std::lock_guard<std::mutex> lock(state_mu_);
+                    active_user_ = ename;
+                    awaiting_name_ = false;
+                    last_greeted_[ename] = std::chrono::steady_clock::now();
+                    std::cout << "[FaceEnroll] Auto-enrolled lightweight identity for '" << ename << "'\n";
+                } else {
+                    std::cerr << "[FaceEnroll] Could not enroll '" << ename << "': " << msg << "\n";
+                }
+            }
+        }
     }
 }
 
@@ -514,6 +539,7 @@ void ConversationManager::timer_loop() {
                 history_.clear();
                 active_user_.clear();
                 preferred_lang_.clear();
+                awaiting_name_ = false;
             }
             set_state(RobotState::Idle, "");
             std::cout << "[Conversation] Session ended -> IDLE\n";

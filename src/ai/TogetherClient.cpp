@@ -34,6 +34,36 @@ bool is_whisper_hallucination(const std::string& text) {
         (low.front() == '(' && low.back() == ')')) {
         return true;
     }
+
+    // Reject Whisper non-English/non-Hindi gibberish (e.g. random symbols or Tibetan/CJK hallucinations)
+    int valid_letters = 0;
+    int noise_chars = 0;
+    for (size_t i = 0; i < text.size();) {
+        const auto b0 = static_cast<unsigned char>(text[i]);
+        if (b0 < 0x80) {
+            if ((b0 >= 'a' && b0 <= 'z') || (b0 >= 'A' && b0 <= 'Z') || (b0 >= '0' && b0 <= '9')) {
+                ++valid_letters;
+            } else if (!std::isspace(b0) && b0 != '.' && b0 != ',' && b0 != '?' && b0 != '!' &&
+                       b0 != '\'' && b0 != '-') {
+                ++noise_chars;
+            }
+            ++i;
+        } else if (i + 2 < text.size() && b0 == 0xE0 &&
+                   (static_cast<unsigned char>(text[i + 1]) == 0xA4 ||
+                    static_cast<unsigned char>(text[i + 1]) == 0xA5)) {
+            ++valid_letters;
+            i += 3;
+        } else {
+            // Non-ASCII character outside Devanagari -> count as hallucination/unsupported script
+            ++noise_chars;
+            if ((b0 & 0xE0) == 0xC0) i += 2;
+            else if ((b0 & 0xF0) == 0xE0) i += 3;
+            else if ((b0 & 0xF8) == 0xF0) i += 4;
+            else ++i;
+        }
+    }
+    if (valid_letters < 2 || noise_chars > valid_letters) return true;
+
     static const char* kNoisePhrases[] = {
         "thank you", "thanks for watching", "you", "bye", "mbc", "amara.org",
         "subtitles by", "thank you for watching", "silence", "music",
@@ -141,7 +171,7 @@ static bool contains_devanagari(const std::string& s) {
 std::string TogetherClient::strip_and_extract_commands(const std::string& raw,
                                                        std::vector<std::string>& out_commands,
                                                        std::string& out_lang) {
-    static const std::regex cmd_re(R"(\[CMD:([A-Za-z0-9_]+)\])");
+    static const std::regex cmd_re(R"(\[CMD:([A-Za-z0-9_: \-]+)\])");
     static const std::regex lang_re(R"(\[LANG:([A-Za-z\-_]+)\])");
     std::smatch match;
     std::string remaining = raw;
@@ -213,12 +243,17 @@ bool TogetherClient::chat_reply(const std::vector<ChatMessage>& history,
     }
     if (!active_user_name.empty()) {
         sys_prompt += "You visually recognize the person in front of you as '" + active_user_name +
-                      "'. Address them respectfully by name when natural. ";
+                      "'. Greet or address them warmly by name when natural, and do NOT emit [CMD:ENROLL:...] unless they say they are a different person. ";
+    } else {
+        sys_prompt += "You do NOT recognize this visitor yet. If the user tells you their name (e.g. 'My name is Rahul', 'Mera naam Naman hai', "
+                      "'I am Priya', 'मैं राजकुमार हूँ', or answers directly with their name) OR asks to remember/save their face, "
+                      "welcome them warmly by name and append [CMD:ENROLL:<AsciiFirstName>] at the very end "
+                      "(transliterate Devanagari names cleanly into English letters like नमन -> Naman, राजकुमार -> Rajkumar). ";
     }
     sys_prompt +=
-        "If the user explicitly asks you to physically move or perform a hand gesture, append ONLY the matching tag(s) at the very end: "
+        "If the user asks you to move or perform a hand gesture, append ONLY the matching tag(s) at the very end: "
         "[CMD:MOVE_FORWARD], [CMD:MOVE_BACKWARD], [CMD:MOVE_LEFT], [CMD:MOVE_RIGHT], [CMD:STOP], "
-        "[CMD:GESTURE_HELLO], [CMD:GESTURE_NAMASTE], [CMD:GESTURE_WOW]. Do not invent tags otherwise.";
+        "[CMD:GESTURE_HELLO], [CMD:GESTURE_NAMASTE], [CMD:GESTURE_WOW], [CMD:ENROLL:<Name>]. Do not invent tags otherwise.";
 
     nlohmann::json messages = nlohmann::json::array();
     messages.push_back({{"role", "system"}, {"content", sys_prompt}});

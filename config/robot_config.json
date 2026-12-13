@@ -51,7 +51,9 @@
     "kd_tilt": 6.5,
     "deadband": 0.015,
     "max_slew_deg_per_sec": 300.0,
-    "idle_recenter_sec": 6.0
+    "idle_recenter_sec": 6.0,
+    "scan_when_idle": true,
+    "scan_after_sec": 2.0
   },
   "arms": {
     "left_shoulder_channel": 2,
@@ -101,7 +103,7 @@
   },
   "audio": {
     "sample_rate": 16000,
-    "vad_rms_threshold": 0.012,
+    "vad_rms_threshold": 0.018,
     "vad_silence_ms": 650,
     "max_utterance_ms": 8500,
     "tts_cache_dir": "data/tts_cache"

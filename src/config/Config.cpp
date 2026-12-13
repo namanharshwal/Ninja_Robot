@@ -156,6 +156,8 @@ RobotConfig load_config(const std::string& project_root) {
                 cfg.neck_deadband = n.value("deadband", cfg.neck_deadband);
                 cfg.max_slew_deg_per_sec = n.value("max_slew_deg_per_sec", cfg.max_slew_deg_per_sec);
                 cfg.idle_recenter_sec = n.value("idle_recenter_sec", cfg.idle_recenter_sec);
+                cfg.scan_when_idle = n.value("scan_when_idle", cfg.scan_when_idle);
+                cfg.scan_after_sec = n.value("scan_after_sec", cfg.scan_after_sec);
             }
 
             if (j.contains("arms")) {
