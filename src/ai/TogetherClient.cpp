@@ -382,7 +382,7 @@ bool TogetherClient::chat_reply_streaming(
                     split_end = i + 1;
                     break;
                 }
-                if ((b0 == ',' || b0 == ';') && i >= 48 &&
+                if ((b0 == ',' || b0 == ';') && i >= 100 &&
                     i + 1 < pending.size() && pending[i + 1] == ' ') {
                     split_end = i + 1;
                     break;
@@ -400,8 +400,7 @@ bool TogetherClient::chat_reply_streaming(
             pending.erase(0, split_end);
             while (!sent.empty() && std::isspace(static_cast<unsigned char>(sent.back()))) sent.pop_back();
             if (!sent.empty()) {
-                std::string slang = contains_devanagari(sent) ? "hi"
-                                    : (detected_lang.empty() ? "en" : detected_lang);
+                std::string slang = contains_devanagari(sent) ? "hi" : "en";
                 on_sentence(sent, slang);
             }
         }
