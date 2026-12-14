@@ -1,10 +1,13 @@
 #include "ninja_robot/ai/TogetherClient.hpp"
 
 #include <algorithm>
+#include <arpa/inet.h>
 #include <cctype>
 #include <chrono>
 #include <curl/curl.h>
 #include <iostream>
+#include <mutex>
+#include <netdb.h>
 #include <nlohmann/json.hpp>
 #include <regex>
 #include <thread>
@@ -16,6 +19,49 @@ size_t write_cb(void* contents, size_t size, size_t nmemb, void* userp) {
     auto* str = static_cast<std::string*>(userp);
     str->append(static_cast<const char*>(contents), size * nmemb);
     return size * nmemb;
+}
+
+std::mutex g_dns_cache_mu;
+std::string g_together_cached_ip;
+std::chrono::steady_clock::time_point g_together_dns_at;
+
+std::string get_cached_together_ipv4(bool force_refresh = false) {
+    std::lock_guard<std::mutex> lk(g_dns_cache_mu);
+    const auto now = std::chrono::steady_clock::now();
+    if (!force_refresh && !g_together_cached_ip.empty() &&
+        std::chrono::duration_cast<std::chrono::seconds>(now - g_together_dns_at).count() < 1800) {
+        return g_together_cached_ip;
+    }
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* res = nullptr;
+    if (getaddrinfo("api.together.xyz", "443", &hints, &res) == 0 && res) {
+        char buf[INET_ADDRSTRLEN]{};
+        auto* addr = reinterpret_cast<sockaddr_in*>(res->ai_addr);
+        if (inet_ntop(AF_INET, &addr->sin_addr, buf, sizeof(buf))) {
+            g_together_cached_ip = buf;
+            g_together_dns_at = now;
+        }
+        freeaddrinfo(res);
+    }
+    return g_together_cached_ip;
+}
+
+void invalidate_together_dns_cache() {
+    std::lock_guard<std::mutex> lk(g_dns_cache_mu);
+    g_together_cached_ip.clear();
+}
+
+curl_slist* apply_cached_dns(CURL* curl) {
+    const std::string ip = get_cached_together_ipv4(false);
+    if (ip.empty()) return nullptr;
+    const std::string entry = "api.together.xyz:443:" + ip;
+    curl_slist* resolve_list = curl_slist_append(nullptr, entry.c_str());
+    if (resolve_list) {
+        curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve_list);
+    }
+    return resolve_list;
 }
 
 bool is_whisper_hallucination(const std::string& text) {
@@ -115,12 +161,12 @@ void TogetherClient::configure_persistent_curl(void* curl_handle, long timeout_s
     curl_easy_setopt(c, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
     curl_easy_setopt(c, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 5L);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
     curl_easy_setopt(c, CURLOPT_TCP_KEEPIDLE, 20L);
     curl_easy_setopt(c, CURLOPT_TCP_KEEPINTVL, 10L);
     curl_easy_setopt(c, CURLOPT_TCP_NODELAY, 1L);
-    curl_easy_setopt(c, CURLOPT_DNS_CACHE_TIMEOUT, 60L);
+    curl_easy_setopt(c, CURLOPT_DNS_CACHE_TIMEOUT, 1800L);
     curl_easy_setopt(c, CURLOPT_FORBID_REUSE, 0L);
     curl_easy_setopt(c, CURLOPT_FRESH_CONNECT, 0L);
     curl_easy_setopt(c, CURLOPT_TIMEOUT, timeout_sec);
@@ -128,25 +174,29 @@ void TogetherClient::configure_persistent_curl(void* curl_handle, long timeout_s
 
 void TogetherClient::warmup() {
     if (cfg_.together_api_key.empty()) return;
-    {
-        std::lock_guard<std::mutex> lk(chat_mu_);
-        if (chat_curl_) {
-            CURL* c = static_cast<CURL*>(chat_curl_);
-            configure_persistent_curl(c, 5L);
-            std::string discard;
-            curl_slist* headers = nullptr;
-            const std::string auth = "Authorization: Bearer " + cfg_.together_api_key;
-            headers = curl_slist_append(headers, auth.c_str());
-            curl_easy_setopt(c, CURLOPT_URL, "https://api.together.xyz/v1/models");
-            curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
-            curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
-            curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, write_cb);
-            curl_easy_setopt(c, CURLOPT_WRITEDATA, &discard);
-            curl_easy_perform(c);
-            curl_slist_free_all(headers);
-        }
-    }
-    std::cout << "[TogetherAI] HTTP/2 connection pre-warmed (" << cfg_.together_chat_model << ")\n";
+    (void)get_cached_together_ipv4(true);
+    auto warm_handle = [&](void* h, std::mutex& mu) {
+        std::lock_guard<std::mutex> lk(mu);
+        if (!h) return;
+        CURL* c = static_cast<CURL*>(h);
+        configure_persistent_curl(c, 8L);
+        curl_slist* resolve_list = apply_cached_dns(c);
+        std::string discard;
+        curl_slist* headers = nullptr;
+        const std::string auth = "Authorization: Bearer " + cfg_.together_api_key;
+        headers = curl_slist_append(headers, auth.c_str());
+        curl_easy_setopt(c, CURLOPT_URL, "https://api.together.xyz/v1/models");
+        curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
+        curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, write_cb);
+        curl_easy_setopt(c, CURLOPT_WRITEDATA, &discard);
+        curl_easy_perform(c);
+        curl_slist_free_all(headers);
+        if (resolve_list) curl_slist_free_all(resolve_list);
+    };
+    warm_handle(chat_curl_, chat_mu_);
+    warm_handle(stt_curl_, stt_mu_);
+    std::cout << "[TogetherAI] HTTP/2 STT+Chat connections pre-warmed (" << cfg_.together_chat_model << ")\n";
 }
 
 bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
@@ -175,6 +225,7 @@ bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
             return false;
         }
         configure_persistent_curl(curl, 20L);
+        curl_slist* resolve_list = apply_cached_dns(curl);
 
         response.clear();
         curl_slist* headers = nullptr;
@@ -204,12 +255,14 @@ bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
 
         curl_mime_free(mime);
         curl_slist_free_all(headers);
+        if (resolve_list) curl_slist_free_all(resolve_list);
 
         if (res == CURLE_OK && http_code >= 200 && http_code < 300) {
             break;
         }
         const bool transient = (res != CURLE_OK) || http_code >= 500 || http_code == 429 || http_code == 0;
         if (attempt == 0 && transient) {
+            invalidate_together_dns_cache();
             curl_easy_cleanup(curl);
             stt_curl_ = curl_easy_init();
             std::this_thread::sleep_for(std::chrono::milliseconds(120));
@@ -486,6 +539,7 @@ bool TogetherClient::chat_reply_streaming(
             return false;
         }
         configure_persistent_curl(curl, 20L);
+        curl_slist* resolve_list = apply_cached_dns(curl);
 
         curl_slist* headers = nullptr;
         const std::string auth = "Authorization: Bearer " + cfg_.together_api_key;
@@ -503,12 +557,14 @@ bool TogetherClient::chat_reply_streaming(
         http_code = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
         curl_slist_free_all(headers);
+        if (resolve_list) curl_slist_free_all(resolve_list);
 
         if (res == CURLE_OK && http_code >= 200 && http_code < 300) {
             break;
         }
         const bool transient = (res != CURLE_OK) || http_code >= 500 || http_code == 429 || http_code == 0;
         if (attempt == 0 && transient && ctx.full_raw.empty()) {
+            invalidate_together_dns_cache();
             curl_easy_cleanup(curl);
             chat_curl_ = curl_easy_init();
             ctx.sse_buf.clear();
