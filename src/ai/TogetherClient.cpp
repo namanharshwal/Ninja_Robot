@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <curl/curl.h>
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <regex>
+#include <thread>
 
 namespace ninja_robot {
 namespace {
@@ -35,7 +37,8 @@ bool is_whisper_hallucination(const std::string& text) {
         return true;
     }
 
-    // Reject Whisper non-English/non-Hindi hallucinations (Latvian, CJK, Cyrillic, random symbols)
+    // Reject Whisper non-English/non-Hindi hallucinations (Latvian, CJK, Cyrillic, Arabic, etc.)
+    // Allow standard ASCII letters, digits, math/currency punctuation, and Devanagari script.
     int valid_letters = 0;
     int foreign_script = 0;
     for (size_t i = 0; i < text.size();) {
@@ -43,9 +46,6 @@ bool is_whisper_hallucination(const std::string& text) {
         if (b0 < 0x80) {
             if ((b0 >= 'a' && b0 <= 'z') || (b0 >= 'A' && b0 <= 'Z') || (b0 >= '0' && b0 <= '9')) {
                 ++valid_letters;
-            } else if (!std::isspace(b0) && b0 != '.' && b0 != ',' && b0 != '?' && b0 != '!' &&
-                       b0 != '\'' && b0 != '-' && b0 != ':' && b0 != '\"') {
-                ++foreign_script;
             }
             ++i;
         } else if (i + 2 < text.size() && b0 == 0xE0 &&
@@ -56,8 +56,12 @@ bool is_whisper_hallucination(const std::string& text) {
         } else if (i + 2 < text.size() && b0 == 0xE2 &&
                    (static_cast<unsigned char>(text[i + 1]) == 0x80 ||
                     static_cast<unsigned char>(text[i + 1]) == 0x82)) {
-            // Allow common UTF-8 punctuation / currency symbols
+            // Allow common UTF-8 punctuation / ₹ currency symbol
             i += 3;
+        } else if (i + 1 < text.size() && b0 == 0xC2 &&
+                   static_cast<unsigned char>(text[i + 1]) == 0xB0) {
+            // Allow degree symbol (°)
+            i += 2;
         } else {
             ++foreign_script;
             if ((b0 & 0xE0) == 0xC0) i += 2;
@@ -66,10 +70,10 @@ bool is_whisper_hallucination(const std::string& text) {
             else ++i;
         }
     }
-    if (valid_letters < 2 || foreign_script > 0) return true;
+    if (valid_letters < 2 || foreign_script > std::max(2, valid_letters / 4)) return true;
 
     static const char* kNoisePhrases[] = {
-        "thank you", "thanks for watching", "you", "bye", "mbc", "amara.org",
+        "thanks for watching", "you", "mbc", "amara.org",
         "subtitles by", "thank you for watching", "silence", "music",
         "mm", "mmm", "hmm", "hm", "uh", "um", "ah", "oh", "huh"
     };
@@ -109,11 +113,14 @@ void TogetherClient::configure_persistent_curl(void* curl_handle, long timeout_s
     curl_easy_reset(c);
     curl_easy_setopt(c, CURLOPT_USERAGENT, "NinjaRobot/1.0");
     curl_easy_setopt(c, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
+    curl_easy_setopt(c, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 5L);
     curl_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
     curl_easy_setopt(c, CURLOPT_TCP_KEEPIDLE, 20L);
     curl_easy_setopt(c, CURLOPT_TCP_KEEPINTVL, 10L);
     curl_easy_setopt(c, CURLOPT_TCP_NODELAY, 1L);
-    curl_easy_setopt(c, CURLOPT_DNS_CACHE_TIMEOUT, 300L);
+    curl_easy_setopt(c, CURLOPT_DNS_CACHE_TIMEOUT, 60L);
     curl_easy_setopt(c, CURLOPT_FORBID_REUSE, 0L);
     curl_easy_setopt(c, CURLOPT_FRESH_CONNECT, 0L);
     curl_easy_setopt(c, CURLOPT_TIMEOUT, timeout_sec);
@@ -156,42 +163,60 @@ bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
     }
 
     std::lock_guard<std::mutex> lk(stt_mu_);
-    if (!stt_curl_) stt_curl_ = curl_easy_init();
-    CURL* curl = static_cast<CURL*>(stt_curl_);
-    if (!curl) {
-        out_error = "curl_easy_init failed";
-        return false;
-    }
-    configure_persistent_curl(curl, 12L);
-
-    std::string response;
-    curl_slist* headers = nullptr;
-    const std::string auth = "Authorization: Bearer " + cfg_.together_api_key;
-    headers = curl_slist_append(headers, auth.c_str());
-
-    curl_mime* mime = curl_mime_init(curl);
-    curl_mimepart* part_file = curl_mime_addpart(mime);
-    curl_mime_name(part_file, "file");
-    curl_mime_filename(part_file, "speech.wav");
-    curl_mime_type(part_file, "audio/wav");
-    curl_mime_data(part_file, reinterpret_cast<const char*>(wav_bytes.data()), wav_bytes.size());
-
-    curl_mimepart* part_model = curl_mime_addpart(mime);
-    curl_mime_name(part_model, "model");
-    curl_mime_data(part_model, cfg_.together_stt_model.c_str(), CURL_ZERO_TERMINATED);
-
-    curl_easy_setopt(curl, CURLOPT_URL, "https://api.together.xyz/v1/audio/transcriptions");
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_MIMEPOST, mime);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-
-    CURLcode res = curl_easy_perform(curl);
+    CURLcode res = CURLE_OK;
     long http_code = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+    std::string response;
 
-    curl_mime_free(mime);
-    curl_slist_free_all(headers);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!stt_curl_) stt_curl_ = curl_easy_init();
+        CURL* curl = static_cast<CURL*>(stt_curl_);
+        if (!curl) {
+            out_error = "curl_easy_init failed";
+            return false;
+        }
+        configure_persistent_curl(curl, 20L);
+
+        response.clear();
+        curl_slist* headers = nullptr;
+        const std::string auth = "Authorization: Bearer " + cfg_.together_api_key;
+        headers = curl_slist_append(headers, auth.c_str());
+
+        curl_mime* mime = curl_mime_init(curl);
+        curl_mimepart* part_file = curl_mime_addpart(mime);
+        curl_mime_name(part_file, "file");
+        curl_mime_filename(part_file, "speech.wav");
+        curl_mime_type(part_file, "audio/wav");
+        curl_mime_data(part_file, reinterpret_cast<const char*>(wav_bytes.data()), wav_bytes.size());
+
+        curl_mimepart* part_model = curl_mime_addpart(mime);
+        curl_mime_name(part_model, "model");
+        curl_mime_data(part_model, cfg_.together_stt_model.c_str(), CURL_ZERO_TERMINATED);
+
+        curl_easy_setopt(curl, CURLOPT_URL, "https://api.together.xyz/v1/audio/transcriptions");
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(curl, CURLOPT_MIMEPOST, mime);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+
+        res = curl_easy_perform(curl);
+        http_code = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+
+        curl_mime_free(mime);
+        curl_slist_free_all(headers);
+
+        if (res == CURLE_OK && http_code >= 200 && http_code < 300) {
+            break;
+        }
+        const bool transient = (res != CURLE_OK) || http_code >= 500 || http_code == 429 || http_code == 0;
+        if (attempt == 0 && transient) {
+            curl_easy_cleanup(curl);
+            stt_curl_ = curl_easy_init();
+            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            continue;
+        }
+        break;
+    }
 
     if (res != CURLE_OK) {
         out_error = curl_easy_strerror(res);
@@ -401,7 +426,9 @@ bool TogetherClient::chat_reply_streaming(
             pending.erase(0, split_end);
             while (!sent.empty() && std::isspace(static_cast<unsigned char>(sent.back()))) sent.pop_back();
             if (!sent.empty()) {
-                std::string slang = contains_devanagari(sent) ? "hi" : "en";
+                std::string slang = contains_devanagari(sent)
+                                        ? "hi"
+                                        : (!detected_lang.empty() ? detected_lang : "en");
                 on_sentence(sent, slang);
             }
         }
@@ -448,30 +475,50 @@ bool TogetherClient::chat_reply_streaming(
     };
 
     std::lock_guard<std::mutex> lk(chat_mu_);
-    if (!chat_curl_) chat_curl_ = curl_easy_init();
-    CURL* curl = static_cast<CURL*>(chat_curl_);
-    if (!curl) {
-        out_error = "curl_easy_init failed";
-        return false;
-    }
-    configure_persistent_curl(curl, 18L);
-
-    curl_slist* headers = nullptr;
-    const std::string auth = "Authorization: Bearer " + cfg_.together_api_key;
-    headers = curl_slist_append(headers, auth.c_str());
-    headers = curl_slist_append(headers, "Content-Type: application/json");
-
-    curl_easy_setopt(curl, CURLOPT_URL, "https://api.together.xyz/v1/chat/completions");
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body_str.c_str());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body_str.size()));
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, static_cast<size_t (*)(void*, size_t, size_t, void*)>(sse_write_cb));
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
-
-    CURLcode res = curl_easy_perform(curl);
+    CURLcode res = CURLE_OK;
     long http_code = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-    curl_slist_free_all(headers);
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!chat_curl_) chat_curl_ = curl_easy_init();
+        CURL* curl = static_cast<CURL*>(chat_curl_);
+        if (!curl) {
+            out_error = "curl_easy_init failed";
+            return false;
+        }
+        configure_persistent_curl(curl, 20L);
+
+        curl_slist* headers = nullptr;
+        const std::string auth = "Authorization: Bearer " + cfg_.together_api_key;
+        headers = curl_slist_append(headers, auth.c_str());
+        headers = curl_slist_append(headers, "Content-Type: application/json");
+
+        curl_easy_setopt(curl, CURLOPT_URL, "https://api.together.xyz/v1/chat/completions");
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body_str.c_str());
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body_str.size()));
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, static_cast<size_t (*)(void*, size_t, size_t, void*)>(sse_write_cb));
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
+
+        res = curl_easy_perform(curl);
+        http_code = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+        curl_slist_free_all(headers);
+
+        if (res == CURLE_OK && http_code >= 200 && http_code < 300) {
+            break;
+        }
+        const bool transient = (res != CURLE_OK) || http_code >= 500 || http_code == 429 || http_code == 0;
+        if (attempt == 0 && transient && ctx.full_raw.empty()) {
+            curl_easy_cleanup(curl);
+            chat_curl_ = curl_easy_init();
+            ctx.sse_buf.clear();
+            ctx.raw_err.clear();
+            ctx.pending.clear();
+            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            continue;
+        }
+        break;
+    }
 
     if (res != CURLE_OK) {
         out_error = curl_easy_strerror(res);
@@ -488,7 +535,10 @@ bool TogetherClient::chat_reply_streaming(
         std::string tail_lang = out_lang;
         std::string tail = strip_and_extract_commands(ctx.pending, dummy_cmds, tail_lang);
         if (!tail.empty()) {
-            ctx.on_sentence(tail, out_lang);
+            const std::string chosen = contains_devanagari(tail)
+                                           ? "hi"
+                                           : (!out_lang.empty() ? out_lang : tail_lang);
+            ctx.on_sentence(tail, chosen);
         }
     }
     return !out_spoken_text.empty() || !out_commands.empty();

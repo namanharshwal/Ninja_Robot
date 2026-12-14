@@ -252,13 +252,12 @@ void ConversationManager::on_face_observation(bool any_face_visible, const std::
         }
 
         auto it = last_greeted_.find(key);
-        const long min_cooldown = recognized_name.empty()
-                                      ? std::max<long>(300, cfg_.face_greeting_cooldown_sec)
-                                      : static_cast<long>(cfg_.face_greeting_cooldown_sec);
+        const long min_cooldown =
+            std::max<long>(recognized_name.empty() ? 600 : 300, cfg_.face_greeting_cooldown_sec);
         const bool cooled_down =
             (it == last_greeted_.end()) ||
             (std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count() >= min_cooldown);
-        const bool first_or_new_arrival = !was_visible || !recognized_name.empty() || it == last_greeted_.end();
+        const bool first_or_new_arrival = !was_visible || (it == last_greeted_.end());
 
         if (state_.load() == RobotState::Idle && cooled_down && first_or_new_arrival) {
             last_greeted_[key] = now;
@@ -632,7 +631,7 @@ void ConversationManager::speak_blocking(const std::string& text, const std::str
         if (on_amp_) on_amp_(rms);
     });
     arms_.set_speaking_active(false);
-    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    std::this_thread::sleep_for(std::chrono::milliseconds(160));
     capture_.set_muted(false);
 
     {
@@ -838,7 +837,7 @@ void ConversationManager::worker_loop() {
             }
             arms_.set_speaking_active(false);
             if (first_spoken) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(80));
+                std::this_thread::sleep_for(std::chrono::milliseconds(160));
                 capture_.set_muted(false);
                 std::lock_guard<std::mutex> lock(state_mu_);
                 last_activity_ = std::chrono::steady_clock::now();
@@ -868,7 +867,15 @@ void ConversationManager::worker_loop() {
 
         if (!chat_ok) {
             std::cerr << "[TogetherChat] Error: " << chat_err << "\n";
-            set_state(RobotState::ActiveListening);
+            if (!first_spoken) {
+                if (pref_lang == "hi") {
+                    speak_blocking("माफ़ कीजिए, नेटवर्क में थोड़ी दिक्कत आ गई — कृपया एक बार फिर बोलिए।", "hi");
+                } else {
+                    speak_blocking("Sorry, my connection blinked for a second — could you say that again?", "en");
+                }
+            } else {
+                set_state(RobotState::ActiveListening);
+            }
             continue;
         }
 

@@ -16,9 +16,8 @@ Complete **C++17** robotics runtime + **Qt6 Dual/Single-Screen GUI** + **Native 
      - `Fist` → **Emergency Stop** (halts wheels & speech)
      - `Point Left / Right` → Nudges head pan
 2. **Natural Conversational Voice (`Together AI` + `Microsoft Neural Female TTS`):**
-   - **Idle Wake-Word Filter:** Continuously monitors ALSA microphone locally via RMS VAD; ignores ambient chatter until wake name (default **`Anushka`**) or known face is detected.
-   - **Continuous Conversation & 30s Timeout:** Multi-turn dialogue without repeating wake word; auto-sleeps after 30s silence or when recognized user leaves camera view.
-   - **Together AI Pipeline:** `openai/whisper-large-v3` STT + streaming `Qwen/Qwen3.8-Flash` (`enable_thinking: false`, HTTP/2 Keep-Alive SSE) with Hindi/Hinglish/English persona & motion intent extraction.
+   - **Smart Idle & Continuous Dialogue:** Continuously monitors ALSA microphone locally with DSP noise suppression (`180 Hz–3800 Hz`); wakes via name (`Anushka` / `नाम`), hand gesture, or new face arrival without repeat re-greeting loops; auto-sleeps after configured silence (`silence_timeout_sec`) or when recognized user leaves camera view.
+   - **Together AI Pipeline:** `openai/whisper-large-v3` STT + streaming `Qwen/Qwen3.8-Flash` (`enable_thinking: false`, IPv4-pinned HTTP/2 Keep-Alive SSE with automatic retry) for human-like bilingual Hindi/Hinglish/English dialogue & motion intent extraction.
    - **Pure C++ Microsoft Female Neural Voice (`EdgeTTSClient`):** Direct OpenSSL TLS WebSocket client with v2 `Sec-MS-GEC` auth (`hi-IN-SwaraNeural` / `en-IN-NeerjaExpressiveNeural`), `libmpg123` decoding, ALSA playback, disk phrase caching, and real-time mouth lip-sync + speaking arm micro-gestures.
 3. **Full Hardware Abstraction (Current Bench + Complete Robot Build):**
    - **Active Now:** USB Camera (`/dev/video0`, MJPG 640×480), USB Mic, Speaker, `PCA9685` I2C 2-axis Neck (`CH0`, `CH1`).
@@ -53,6 +52,8 @@ chmod 600 .env
 bash scripts/test_hardware.sh
 ./build/ninja_robot --root /home/roboroid/Ninja_Robot
 ```
+
+*(Note: If Tailscale VPN is enabled on the Pi, run `sudo tailscale set --accept-dns=false` so MagicDNS does not delay Together AI or Edge TTS lookups.)*
 
 ---
 

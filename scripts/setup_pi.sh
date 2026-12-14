@@ -39,6 +39,17 @@ raspi-config nonint do_serial_hw 0
 # Ensure user belongs to hardware groups
 usermod -aG i2c,gpio,dialout,video,audio "${REAL_USER}" || true
 
+# Disable Wi-Fi power saving so Raspberry Pi 4B never stalls voice/LLM packets
+if command -v iw >/dev/null 2>&1; then
+  iw dev wlan0 set power_save off >/dev/null 2>&1 || true
+fi
+if [[ -d /etc/NetworkManager/conf.d ]]; then
+  printf "[connection]\nwifi.powersave = 2\n" > /etc/NetworkManager/conf.d/99-wifi-powersave-off.conf
+fi
+if command -v tailscale >/dev/null 2>&1; then
+  tailscale set --accept-dns=false >/dev/null 2>&1 || true
+fi
+
 echo "=== [3/5] Downloading OpenCV Zoo ONNX Models ==="
 sudo -u "${REAL_USER}" bash "${ROOT_DIR}/scripts/download_models.sh"
 

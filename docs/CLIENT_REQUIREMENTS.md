@@ -10,7 +10,7 @@ Derived from client hardware walkthrough (`VID-20261201-WA0026.mp4`) and enginee
 3. **Conversational Voice (`Together AI` + `Microsoft Female Neural Voice`):**
    - Natural human-like Hindi/Hinglish/English dialogue powered by Together AI (`Qwen/Qwen3.8-Flash` + `openai/whisper-large-v3`).
    - Microsoft Edge female neural speech synthesis (`hi-IN-SwaraNeural` / `en-IN-NeerjaExpressiveNeural`).
-   - Wake-word trigger (`Anushka` or configured name) when idle so room chatter is ignored; multi-turn continuous conversation without repeating wake word; automatic 30-second silence timeout.
+   - Wake-word trigger (`Anushka` or configured name) optionally gated when idle (`wake_word_required_when_idle`); multi-turn continuous conversation with adaptive short/detailed answers, auto-sleeps after configured silence (`silence_timeout_sec`, e.g., `30–180s`) or face absence without spam re-greeting.
 4. **Actuation & Safety:**
    - **6 Servo Motors (`PCA9685`):** 2 neck (`CH0–1`) + 4 arm (`CH2–5`: shoulder & elbow per arm) supporting `Hello`, `Namaste/Salute`, `Wow`, and subtle natural speaking gestures.
    - **2 Base DC Motors (`ZK-5AD` Dual-Channel 5A Driver + `2× GA25-370 DC 12V 60RPM` Rear Wheels + 1× Front Castor Wheel):** Voice-commanded `move forward` (~2 ft), `move backward`, `move left` (90°), `move right` (90°), plus 360° joystick drive.

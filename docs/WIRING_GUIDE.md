@@ -34,7 +34,7 @@ Recommended power source: **12V (`3S` Li-Ion `11.1V–12.6V` or 12V SLA/LiFePO4 
 | **Pin 4** | `5V` | Level Shifter & `HC-SR04` | `HV` / `VCC` | `5V` high-side reference & sensor supply |
 | **Pin 5** | **GPIO 3** | `PCA9685` | `SCL` | I2C1 Clock (`0x40`) |
 | **Pin 6** | `GND` | `PCA9685` | `GND` | Common logic ground |
-| **Pin 8** | **GPIO 14** (`TXD0`) | `HC-05` (via `LV3`→`HV3` or `1k/2k` divider) | `RXD` | Pi UART TX → HC-05 RX (`3.3V`) |
+| **Pin 8** | **GPIO 14** (`TXD0`) | `HC-05` | `RXD` | Pi UART TX (`3.3V`) → HC-05 RX (`3.3V` TTL) |
 | **Pin 10** | **GPIO 15** (`RXD0`) | `HC-05` | `TXD` | HC-05 TX (`3.3V` TTL) → Pi UART RX |
 | **Pin 14** | `GND` | `HC-05` | `GND` | Common ground |
 | **Pin 16** | **GPIO 23** | Level Shifter `LV1` (`HV1` → `HC-SR04 TRIG`) | `LV1` / `TRIG` | Ultrasonic trigger pulse (`Output`) |
@@ -91,7 +91,7 @@ Recommended power source: **12V (`3S` Li-Ion `11.1V–12.6V` or 12V SLA/LiFePO4 
 ## 4. PCA9685 16-Channel PWM Controller — Neck (Connected Now) & Arms (6 Servos Total)
 
 ```text
-  Raspberry Pi 4B (40-Pin Header)              PCA9685 Module (I2C Address 0x40 @ 50 Hz)
+  Raspberry Pi 4B (40-Pin Header)              PCA9685 Module (I2C Address 0x40 @ 60 Hz)
   ┌─────────────────────────┐                 ┌─────────────────────────────────────────┐
   │ Pin 1  (3.3V)  ─────────┼─────────────────┼─► VCC                                   │
   │ Pin 3  (GPIO2 / SDA) ───┼─────────────────┼─► SDA                                   │
@@ -140,31 +140,29 @@ Standard servo wire colors: **Brown/Black = `GND`** (bottom pin), **Red = `V+`**
 
 ## 6. External `HC-05` Bluetooth SPP Module (Android Mobile App)
 
-> UART hardware is pre-enabled on Raspberry Pi (`/dev/serial0` @ `9600` baud). If using a raw `3.3V` TXD/RXD breakout, still protect `HC-05 RXD` from overshoot cleanly or confirm its board is `3.3V` tolerant:
+> UART hardware is pre-enabled on Raspberry Pi (`/dev/serial0` @ `9600` baud) with Linux serial console disabled in `/boot/firmware/cmdline.txt`. Standard `HC-05` modules run `3.3V` TTL UART logic on `TXD`/`RXD` even when `VCC` is powered from `5V` (via their onboard `3.3V` LDO), so **Pi `GPIO 14/15` (`3.3V`) wire directly without dropping `TXD` to `2.2V`** (add a `330Ω` series safety resistor if desired; only use `LV3/HV3` on the level shifter if a probe shows your specific breakout outputs `5V` idle on `TXD`).
 
 ```text
-  Raspberry Pi 4B                       Voltage Divider / Shifter        HC-05 Module
-  ┌─────────────────────────┐          ┌─────────────────────────┐      ┌────────────┐
-  │ Pin 2  (5V) ────────────┼──────────┼─────────────────────────┼─────►│ VCC        │
-  │ Pin 14 (GND) ───────────┼──────────┼───────────┬─────────────┼─────►│ GND        │
-  │ Pin 8  (GPIO14 / TXD0) ─┼──────────► [1kΩ] ─┬──┴─ [2kΩ] ─ GND│      │            │
-  │                         │          │        └────────────────┼─────►│ RXD        │
-  │ Pin 10 (GPIO15 / RXD0) ◄┼──────────┼─────────────────────────┼──────│ TXD (3.3V) │
-  └─────────────────────────┘          └─────────────────────────┘      └────────────┘
+  Raspberry Pi 4B                                         HC-05 Module
+  ┌─────────────────────────┐                           ┌────────────┐
+  │ Pin 2  (5V) ────────────┼──────────────────────────►│ VCC        │
+  │ Pin 14 (GND) ───────────┼──────────────────────────►│ GND        │
+  │ Pin 8  (GPIO14 / TXD0) ─┼──────────────────────────►│ RXD (3.3V) │
+  │ Pin 10 (GPIO15 / RXD0) ◄┼───────────────────────────│ TXD (3.3V) │
+  └─────────────────────────┘                           └────────────┘
 ```
-*(Or simply use channels `LV3/HV3` on your 4-channel level shifter for `GPIO14 TXD0 → HC-05 RXD`.)*
 - Pair `HC-05` on Android (default PIN `1234` or `0000`) and open **`Ninja Robot Controller`** (`android-app/`) for 360° joystick driving, gestures (`Hello`, `Namaste`, `Wow`), neck gimbal control, face enrollment, and TTS speech.
 
 ---
 
-## 7. USB Camera, Microphone, Speaker & Dual HDMI Displays
+## 7. USB Camera, Microphone, Speaker & Dual Displays
 
 | Device | Raspberry Pi 4B Port | Software Interface | Notes |
 | :--- | :--- | :--- | :--- |
-| **Head USB Camera + Built-in Mic** (`EMEET SmartCam C950`) | **USB 3.0 (Blue Port)** or USB 2.0 | `/dev/video0` (`MJPG 640×480 @ 30fps`) + ALSA USB capture | Connected Now — tracks faces & recognizes gestures |
-| **Speaker** | **3.5mm Audio Jack** (or USB/Bluetooth speaker) | ALSA playback (`auto` / `default`) | Feed external powered mini-amp / speaker |
+| **Head USB Camera + Built-in Mic** (`EMEET SmartCam C950`) | **USB 3.0 (Blue Port)** or USB 2.0 | `/dev/video0` (`MJPG 640×480 @ 30fps`) + ALSA USB capture | **Connected Now** — tracks faces, gestures, & hands-free voice (`DSP` noise suppression) |
+| **Speaker** | **3.5mm Audio Jack** (or USB/HDMI speaker) | ALSA playback (`default` / `Headphones`) | Feed external powered mini-amp / speaker |
 | **4" Face Display (`800×480` HDMI LCD)** | **Micro-HDMI 0 (`HDMI-A-1`)** + `5V` USB power | Qt6 `FaceWindow` (animated eyes, gaze & lip-sync) | Mounted in robot head; auto-placed fullscreen when 2 monitors detected |
-| **7" Chest Display (Touch Console)** | **Micro-HDMI 1 (`HDMI-A-2`)** + `5V` USB power | Qt6 `ChestDashboard` (vision preview, drive pad, AI chat) | Single-screen bench mode opens dashboard automatically with `Face Display` toggle |
+| **7" Chest Display (Touch Console)** | **DSI Ribbon (`DSI-1`)** or **Micro-HDMI 1 (`HDMI-A-2`)** + `5V` power | Qt6 `ChestDashboard` (vision preview, drive pad, AI chat) | Single-screen bench mode opens dashboard automatically with `Face Display` toggle |
 
 ---
 
@@ -195,3 +193,18 @@ vcgencmd get_throttled
 # 7. Check GPIO line ownership (ZK-5AD + HC-SR04) while Ninja Robot is running
 gpioinfo -c /dev/gpiochip0 | grep ninja
 ```
+
+---
+
+## 9. Full Robot Assembly & Setup Checklist (Current vs Final Build)
+
+| Component | Current Bench Status | What Remains for Full Body Assembly |
+| :--- | :--- | :--- |
+| **Raspberry Pi 4B + 64 GB SD + Display (`DSI-1`)** | **Active & Running** (Tailscale VPN + NoMachine Free Remote Desktop active; `tailscale set --accept-dns=false` keeps Together AI & Edge TTS DNS fast) | Plug `4"` `800×480` HDMI screen into `HDMI-A-1` when mounted in head (auto-splits Face + Chest UI) |
+| **Head USB Camera + Mic (`EMEET SmartCam C950`)** | **Connected & Active** (`/dev/video0`, USB ALSA mic) | Mount pinhole/USB cam neatly inside head bezel |
+| **Neck 2-Axis (`PCA9685` `CH0 Pan` + `CH1 Tilt`)** | **Wired & Tracking Live** (`3.3V` logic + external `5V` servo rail) | Fine-tune mechanical zero offsets in `config/robot_config.json` if head horn shifts |
+| **Speaker (`3.5mm` / `HDMI`)** | **Ready** (ALSA output + Microsoft Neural Female voice) | Mount chest/head speaker to `3.5mm` powered amp |
+| **4 Arm Servos (`PCA9685` `CH2–CH5`)** | **Software Ready** (auto-activated via `PCA9685 0x40`) | Plug left/right shoulder & elbow servo leads into `CH2–CH5`, feed `5V 6A` UBEC to `V+`, verify min/max bounds with `./build/ninja_robot_calib arms` |
+| **Base Drive (`ZK-5AD` + `2× GA25-370 12V 60RPM` + Front Castor)** | **Software & GPIO Ready** (`GPIO 12, 5, 13, 6`) | Wire 12V battery → `ZK-5AD` `VCC/GND`, rear left/right `GA25-370` power leads to `MOTOR A/B`, verify direction (swap +/- pair if reversed) & tune `forward_2ft_ms` / `turn_90deg_ms` |
+| **Front Obstacle Guard (`HC-SR04` + Level Shifter)** | **Software & GPIO Ready** (`GPIO 23, 24`) | Wire `HC-SR04` through `3.3V ↔ 5V` level shifter on front skirt (`< 35 cm` auto-stops forward motion); verify with `./build/ninja_robot_calib ultrasonic` |
+| **Bluetooth SPP (`HC-05`) & Single Android App** | **UART + APK Source + Wi-Fi PWA Ready** (`/dev/serial0` + `:8080`) | Wire `HC-05` to Pins `2, 8, 10, 14`; install Android app (`android-app/`) or Wi-Fi PWA (`http://<pi-ip>:8080/`) and test 360° joystick + gestures |

@@ -4,7 +4,7 @@
     "wake_aliases": ["anushka", "anu", "ninja", "robot"],
     "silence_timeout_sec": 180,
     "face_absence_timeout_sec": 45,
-    "face_greeting_cooldown_sec": 180,
+    "face_greeting_cooldown_sec": 420,
     "wake_word_required_when_idle": false,
     "language_hint": "hi-IN"
   },
