@@ -176,10 +176,10 @@ void TogetherClient::configure_persistent_curl(void* curl_handle, long timeout_s
     CURL* c = static_cast<CURL*>(curl_handle);
     curl_easy_reset(c);
     curl_easy_setopt(c, CURLOPT_USERAGENT, "NinjaRobot/1.0");
-    curl_easy_setopt(c, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
+    curl_easy_setopt(c, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
     curl_easy_setopt(c, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 6L);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 7L);
     curl_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
     curl_easy_setopt(c, CURLOPT_TCP_KEEPIDLE, 10L);
     curl_easy_setopt(c, CURLOPT_TCP_KEEPINTVL, 5L);
@@ -214,7 +214,7 @@ void TogetherClient::warmup() {
     };
     warm_handle(chat_curl_, chat_mu_);
     warm_handle(stt_curl_, stt_mu_);
-    std::cout << "[TogetherAI] HTTP/2 STT+Chat connections pre-warmed (" << cfg_.together_chat_model << ")\n";
+    std::cout << "[TogetherAI] HTTP/1.1 keep-alive STT+Chat warmed (" << cfg_.together_chat_model << ")\n";
 }
 
 void TogetherClient::keepalive_if_idle() {
@@ -481,14 +481,13 @@ bool TogetherClient::chat_reply_streaming(
             while (!pending.empty() && std::isspace(static_cast<unsigned char>(pending.front()))) {
                 pending.erase(pending.begin());
             }
-            if (!on_sentence || pending.size() < 14) return;
+            if (!on_sentence || pending.size() < 64) return;
 
-            // Find clean sentence boundary: '.', '!', '?', '\n', or Devanagari danda '।' (0xE0 0xA5 0xA4),
-            // or a comma clause once buffer exceeds 48 bytes so first audio never stalls.
+            // Find clean sentence boundary once enough phrase text exists so tiny acknowledgements stay batched
             size_t split_end = std::string::npos;
             for (size_t i = 0; i < pending.size(); ++i) {
                 const auto b0 = static_cast<unsigned char>(pending[i]);
-                if ((b0 == '.' || b0 == '!' || b0 == '?' || b0 == '\n') && i >= 8) {
+                if ((b0 == '.' || b0 == '!' || b0 == '?' || b0 == '\n') && i >= 60) {
                     if (b0 == '.' && i > 0 && std::isdigit(static_cast<unsigned char>(pending[i - 1])) &&
                         i + 1 < pending.size() && std::isdigit(static_cast<unsigned char>(pending[i + 1]))) {
                         continue;  // Decimal number like 3.14
@@ -503,7 +502,7 @@ bool TogetherClient::chat_reply_streaming(
                 }
                 if (b0 == 0xE0 && i + 2 < pending.size() &&
                     static_cast<unsigned char>(pending[i + 1]) == 0xA5 &&
-                    static_cast<unsigned char>(pending[i + 2]) == 0xA4 && i >= 8) {
+                    static_cast<unsigned char>(pending[i + 2]) == 0xA4 && i >= 60) {
                     split_end = i + 3;
                     break;
                 }

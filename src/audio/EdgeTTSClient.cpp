@@ -2,9 +2,11 @@
 
 #include <arpa/inet.h>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <ctime>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -15,6 +17,7 @@
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 #include <openssl/ssl.h>
+#include <poll.h>
 #include <sstream>
 #include <sys/socket.h>
 #include <thread>
@@ -514,22 +517,79 @@ bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, const std::strin
 
     static std::atomic<size_t> rr_idx{0};
     const size_t start_i = rr_idx.fetch_add(1) % addrs.size();
+
+    // Happy-Eyeballs parallel non-blocking connect across cached CDN IPs
+    struct PendingSock {
+        int fd = -1;
+        int orig_flags = 0;
+        bool done = false;
+    };
+    std::vector<PendingSock> pending;
     int sock = -1;
-    for (size_t k = 0; k < addrs.size(); ++k) {
+
+    for (size_t k = 0; k < addrs.size() && sock < 0; ++k) {
         const auto& ep = addrs[(start_i + k) % addrs.size()];
-        sock = socket(ep.family, ep.socktype, ep.protocol);
-        if (sock < 0) continue;
-        timeval tv{4, 0};
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        int fd = socket(ep.family, ep.socktype, ep.protocol);
+        if (fd < 0) continue;
         int nd = 1;
-        setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &nd, sizeof(nd));
-        if (connect(sock, reinterpret_cast<const sockaddr*>(ep.addr_buf),
-                    static_cast<socklen_t>(ep.addr_len)) == 0) {
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nd, sizeof(nd));
+        int flags = fcntl(fd, F_GETFL, 0);
+        if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        int rc = connect(fd, reinterpret_cast<const sockaddr*>(ep.addr_buf),
+                         static_cast<socklen_t>(ep.addr_len));
+        if (rc == 0) {
+            if (flags >= 0) fcntl(fd, F_SETFL, flags);
+            sock = fd;
             break;
         }
-        close(sock);
-        sock = -1;
+        if (errno == EINPROGRESS) {
+            pending.push_back({fd, flags, false});
+        } else {
+            close(fd);
+        }
+    }
+
+    if (sock < 0 && !pending.empty()) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(7000);
+        while (sock < 0) {
+            const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count();
+            if (rem <= 0) break;
+            std::vector<pollfd> pfds;
+            std::vector<size_t> map_idx;
+            for (size_t i = 0; i < pending.size(); ++i) {
+                if (!pending[i].done && pending[i].fd >= 0) {
+                    pfds.push_back({pending[i].fd, POLLOUT, 0});
+                    map_idx.push_back(i);
+                }
+            }
+            if (pfds.empty()) break;
+            int pr = poll(pfds.data(), static_cast<nfds_t>(pfds.size()), static_cast<int>(rem));
+            if (pr <= 0) break;
+            for (size_t j = 0; j < pfds.size(); ++j) {
+                if (pfds[j].revents & (POLLOUT | POLLERR | POLLHUP)) {
+                    auto& ps = pending[map_idx[j]];
+                    int so_err = 0;
+                    socklen_t slen = sizeof(so_err);
+                    if (getsockopt(ps.fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
+                        if (ps.orig_flags >= 0) fcntl(ps.fd, F_SETFL, ps.orig_flags);
+                        sock = ps.fd;
+                        ps.fd = -1;
+                        break;
+                    }
+                    ps.done = true;
+                }
+            }
+        }
+    }
+    for (auto& ps : pending) {
+        if (ps.fd >= 0) close(ps.fd);
+    }
+
+    if (sock >= 0) {
+        timeval tv{7, 0};
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     }
     if (sock < 0) {
         out_error = "TCP connect failed";

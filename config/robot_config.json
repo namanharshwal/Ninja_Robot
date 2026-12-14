@@ -104,7 +104,7 @@
   "audio": {
     "sample_rate": 16000,
     "vad_rms_threshold": 0.011,
-    "vad_silence_ms": 260,
+    "vad_silence_ms": 320,
     "max_utterance_ms": 12000,
     "tts_cache_dir": "data/tts_cache"
   },
