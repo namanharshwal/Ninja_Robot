@@ -23,7 +23,7 @@
     "faces_db_path": "data/faces/faces.json",
     "face_score_threshold": 0.72,
     "sface_cosine_threshold": 0.34,
-    "gesture_interval_frames": 6,
+    "gesture_interval_frames": 8,
     "gesture_hold_frames": 5,
     "gesture_cooldown_ms": 3800
   },
@@ -104,7 +104,7 @@
   "audio": {
     "sample_rate": 16000,
     "vad_rms_threshold": 0.011,
-    "vad_silence_ms": 380,
+    "vad_silence_ms": 260,
     "max_utterance_ms": 12000,
     "tts_cache_dir": "data/tts_cache"
   },

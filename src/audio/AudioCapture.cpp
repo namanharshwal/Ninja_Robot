@@ -325,10 +325,10 @@ void AudioCapture::capture_loop() {
                 }
 
                 const double avg_voiced = (voiced_chunks > 0) ? (sum_voiced_rms / voiced_chunks) : 0.0;
-                const double min_peak = std::max(0.0155, noise_floor * 2.10);
-                const double min_avg = std::max(0.0095, noise_floor * 1.48);
-                // Capture real conversational speech (>=140ms voiced energy) while ignoring sharp micro-clicks
-                if (voiced_chunks >= 7 && peak_rms >= min_peak && avg_voiced >= min_avg && on_utterance_) {
+                const double min_peak = std::max(0.018, noise_floor * 2.25);
+                const double min_avg = std::max(0.011, noise_floor * 1.55);
+                // Capture clear conversational speech (>=160ms voiced energy) while rejecting sharp clicks/breaths
+                if (voiced_chunks >= 8 && peak_rms >= min_peak && avg_voiced >= min_avg && on_utterance_) {
                     std::cout << "[AudioCapture] Speech captured (voiced=" << (voiced_chunks * 20)
                               << "ms, peak=" << peak_rms << ", avg=" << avg_voiced
                               << ", floor=" << noise_floor << ")\n";

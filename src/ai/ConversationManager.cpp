@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -42,6 +43,22 @@ std::string detect_user_lang_signal(const std::string& text) {
                           "english me", "english bolo", "in english", "english language", "english please"}) {
         if (low.find(k) != std::string::npos) return "en";
     }
+    for (const char* kw : {"namaste", "namaskar", "kaise", "kaisi", "kya", "batao", "bataiye",
+                           "samjhao", "chalo", "ruk", "mera", "aap", "tum", "haan", "nahi",
+                           "accha", "kyun", "kitna", "kahaan", "kahan"}) {
+        auto p = low.find(kw);
+        if (p != std::string::npos) {
+            const bool left_ok = (p == 0 || !std::isalpha(static_cast<unsigned char>(low[p - 1])));
+            const size_t end_p = p + std::strlen(kw);
+            const bool right_ok = (end_p >= low.size() || !std::isalpha(static_cast<unsigned char>(low[end_p])));
+            if (left_ok && right_ok) return "hi";
+        }
+    }
+    int ascii_alpha = 0;
+    for (unsigned char c : text) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) ++ascii_alpha;
+    }
+    if (ascii_alpha >= 4) return "en";
     return "";
 }
 
@@ -345,7 +362,11 @@ void ConversationManager::submit_utterance_wav(std::vector<uint8_t> wav) {
         last_face_seen_ = now;
     }
     std::lock_guard<std::mutex> lock(q_mu_);
-    while (queue_.size() >= 4) queue_.pop_front();
+    // Drop superseded audio captures so the robot always responds immediately to the latest speech
+    queue_.erase(
+        std::remove_if(queue_.begin(), queue_.end(),
+                       [](const TaskItem& it) { return it.kind == TaskItem::Kind::UtteranceWav; }),
+        queue_.end());
     TaskItem item;
     item.kind = TaskItem::Kind::UtteranceWav;
     item.wav = std::move(wav);
@@ -644,10 +665,11 @@ void ConversationManager::speak_blocking(const std::string& text, const std::str
 }
 
 void ConversationManager::worker_loop() {
-    // Pre-warm Together AI HTTP/2 and Edge TTS DNS/TLS in parallel so conversation loop opens instantly
+    // Pre-warm Together AI HTTP/2 and Edge TTS DNS/TLS session at boot without starving Turn 1
     std::thread warmup_thread([this]() {
-        tts_.warmup();
         llm_.warmup();
+        tts_.warmup();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
         auto pre_cache = [&](const std::string& phrase, const std::string& voice) {
             if (!running_.load()) return;
             std::vector<uint8_t> tmp;
@@ -889,7 +911,7 @@ void ConversationManager::worker_loop() {
             if (!reply_lang.empty()) preferred_lang_ = reply_lang;
             history_.push_back({"user", user_text});
             history_.push_back({"assistant", reply});
-            while (history_.size() > 24) {
+            while (history_.size() > 12) {
                 history_.erase(history_.begin(), history_.begin() + 2);
             }
             if (!active_user_.empty()) {
@@ -905,12 +927,20 @@ void ConversationManager::worker_loop() {
 }
 
 void ConversationManager::timer_loop() {
+    auto last_keepalive = std::chrono::steady_clock::now();
     while (running_.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        const auto now = std::chrono::steady_clock::now();
+
+        if (!player_.is_playing() && state_.load() != RobotState::Thinking &&
+            std::chrono::duration_cast<std::chrono::seconds>(now - last_keepalive).count() >= 18) {
+            last_keepalive = now;
+            llm_.keepalive_if_idle();
+        }
+
         if (state_.load() != RobotState::ActiveListening) continue;
         if (capture_.is_speech_active() || player_.is_playing()) continue;
 
-        const auto now = std::chrono::steady_clock::now();
         bool should_sleep = false;
         {
             std::lock_guard<std::mutex> lock(state_mu_);

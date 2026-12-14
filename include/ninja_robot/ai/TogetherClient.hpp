@@ -22,6 +22,7 @@ public:
 
     // Pre-warms TLS + HTTP/2 connection so the first voice turn is instant
     void warmup();
+    void keepalive_if_idle();
 
     bool transcribe_wav(const std::vector<uint8_t>& wav_bytes,
                         std::string& out_text,

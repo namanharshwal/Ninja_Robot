@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <arpa/inet.h>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <curl/curl.h>
@@ -22,41 +23,49 @@ size_t write_cb(void* contents, size_t size, size_t nmemb, void* userp) {
 }
 
 std::mutex g_dns_cache_mu;
-std::string g_together_cached_ip;
+std::vector<std::string> g_together_ips;
 std::chrono::steady_clock::time_point g_together_dns_at;
+std::atomic<size_t> g_together_rr{0};
 
-std::string get_cached_together_ipv4(bool force_refresh = false) {
+std::vector<std::string> get_cached_together_ipv4s(bool force_refresh = false) {
     std::lock_guard<std::mutex> lk(g_dns_cache_mu);
     const auto now = std::chrono::steady_clock::now();
-    if (!force_refresh && !g_together_cached_ip.empty() &&
+    if (!force_refresh && !g_together_ips.empty() &&
         std::chrono::duration_cast<std::chrono::seconds>(now - g_together_dns_at).count() < 1800) {
-        return g_together_cached_ip;
+        return g_together_ips;
     }
     addrinfo hints{};
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
     addrinfo* res = nullptr;
+    std::vector<std::string> resolved;
     if (getaddrinfo("api.together.xyz", "443", &hints, &res) == 0 && res) {
-        char buf[INET_ADDRSTRLEN]{};
-        auto* addr = reinterpret_cast<sockaddr_in*>(res->ai_addr);
-        if (inet_ntop(AF_INET, &addr->sin_addr, buf, sizeof(buf))) {
-            g_together_cached_ip = buf;
-            g_together_dns_at = now;
+        for (auto* p = res; p; p = p->ai_next) {
+            char buf[INET_ADDRSTRLEN]{};
+            auto* addr = reinterpret_cast<sockaddr_in*>(p->ai_addr);
+            if (inet_ntop(AF_INET, &addr->sin_addr, buf, sizeof(buf))) {
+                if (std::find(resolved.begin(), resolved.end(), std::string(buf)) == resolved.end()) {
+                    resolved.emplace_back(buf);
+                }
+            }
         }
         freeaddrinfo(res);
     }
-    return g_together_cached_ip;
+    if (!resolved.empty()) {
+        g_together_ips = std::move(resolved);
+        g_together_dns_at = now;
+    } else if (g_together_ips.empty()) {
+        // Resilient Anycast fallback if hotspot temporarily drops UDP DNS
+        g_together_ips = {"104.18.43.158", "172.64.144.98"};
+    }
+    return g_together_ips;
 }
 
-void invalidate_together_dns_cache() {
-    std::lock_guard<std::mutex> lk(g_dns_cache_mu);
-    g_together_cached_ip.clear();
-}
-
-curl_slist* apply_cached_dns(CURL* curl) {
-    const std::string ip = get_cached_together_ipv4(false);
-    if (ip.empty()) return nullptr;
-    const std::string entry = "api.together.xyz:443:" + ip;
+curl_slist* apply_cached_dns(CURL* curl, size_t attempt_offset = 0) {
+    const auto ips = get_cached_together_ipv4s(false);
+    if (ips.empty()) return nullptr;
+    const size_t idx = (g_together_rr.load() + attempt_offset) % ips.size();
+    const std::string entry = "api.together.xyz:443:" + ips[idx];
     curl_slist* resolve_list = curl_slist_append(nullptr, entry.c_str());
     if (resolve_list) {
         curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve_list);
@@ -64,7 +73,11 @@ curl_slist* apply_cached_dns(CURL* curl) {
     return resolve_list;
 }
 
-bool is_whisper_hallucination(const std::string& text) {
+void rotate_together_ip() {
+    g_together_rr.fetch_add(1);
+}
+
+bool is_whisper_hallucination(const std::string& text, size_t wav_bytes_len) {
     std::string low = text;
     std::transform(low.begin(), low.end(), low.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -118,6 +131,11 @@ bool is_whisper_hallucination(const std::string& text) {
     }
     if (valid_letters < 2 || foreign_script > std::max(2, valid_letters / 4)) return true;
 
+    const size_t wav_ms = (wav_bytes_len > 44) ? (((wav_bytes_len - 44) * 1000) / 32000) : 0;
+    if (wav_ms < 900 && (low == "thank you" || low == "thanks" || low == "bye" || low == "okay")) {
+        return true;
+    }
+
     static const char* kNoisePhrases[] = {
         "thanks for watching", "you", "mbc", "amara.org",
         "subtitles by", "thank you for watching", "silence", "music",
@@ -161,10 +179,10 @@ void TogetherClient::configure_persistent_curl(void* curl_handle, long timeout_s
     curl_easy_setopt(c, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
     curl_easy_setopt(c, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 6L);
     curl_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
-    curl_easy_setopt(c, CURLOPT_TCP_KEEPIDLE, 20L);
-    curl_easy_setopt(c, CURLOPT_TCP_KEEPINTVL, 10L);
+    curl_easy_setopt(c, CURLOPT_TCP_KEEPIDLE, 10L);
+    curl_easy_setopt(c, CURLOPT_TCP_KEEPINTVL, 5L);
     curl_easy_setopt(c, CURLOPT_TCP_NODELAY, 1L);
     curl_easy_setopt(c, CURLOPT_DNS_CACHE_TIMEOUT, 1800L);
     curl_easy_setopt(c, CURLOPT_FORBID_REUSE, 0L);
@@ -174,13 +192,13 @@ void TogetherClient::configure_persistent_curl(void* curl_handle, long timeout_s
 
 void TogetherClient::warmup() {
     if (cfg_.together_api_key.empty()) return;
-    (void)get_cached_together_ipv4(true);
+    (void)get_cached_together_ipv4s(true);
     auto warm_handle = [&](void* h, std::mutex& mu) {
         std::lock_guard<std::mutex> lk(mu);
         if (!h) return;
         CURL* c = static_cast<CURL*>(h);
-        configure_persistent_curl(c, 8L);
-        curl_slist* resolve_list = apply_cached_dns(c);
+        configure_persistent_curl(c, 6L);
+        curl_slist* resolve_list = apply_cached_dns(c, 0);
         std::string discard;
         curl_slist* headers = nullptr;
         const std::string auth = "Authorization: Bearer " + cfg_.together_api_key;
@@ -197,6 +215,33 @@ void TogetherClient::warmup() {
     warm_handle(chat_curl_, chat_mu_);
     warm_handle(stt_curl_, stt_mu_);
     std::cout << "[TogetherAI] HTTP/2 STT+Chat connections pre-warmed (" << cfg_.together_chat_model << ")\n";
+}
+
+void TogetherClient::keepalive_if_idle() {
+    if (cfg_.together_api_key.empty()) return;
+    auto ping_if_free = [&](void* h, std::mutex& mu) {
+        std::unique_lock<std::mutex> lk(mu, std::try_to_lock);
+        if (!lk.owns_lock() || !h) return;
+        CURL* c = static_cast<CURL*>(h);
+        configure_persistent_curl(c, 4L);
+        curl_slist* resolve_list = apply_cached_dns(c, 0);
+        std::string discard;
+        curl_slist* headers = nullptr;
+        const std::string auth = "Authorization: Bearer " + cfg_.together_api_key;
+        headers = curl_slist_append(headers, auth.c_str());
+        curl_easy_setopt(c, CURLOPT_URL, "https://api.together.xyz/v1/models");
+        curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
+        curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, write_cb);
+        curl_easy_setopt(c, CURLOPT_WRITEDATA, &discard);
+        if (curl_easy_perform(c) != CURLE_OK) {
+            rotate_together_ip();
+        }
+        curl_slist_free_all(headers);
+        if (resolve_list) curl_slist_free_all(resolve_list);
+    };
+    ping_if_free(chat_curl_, chat_mu_);
+    ping_if_free(stt_curl_, stt_mu_);
 }
 
 bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
@@ -224,8 +269,8 @@ bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
             out_error = "curl_easy_init failed";
             return false;
         }
-        configure_persistent_curl(curl, 20L);
-        curl_slist* resolve_list = apply_cached_dns(curl);
+        configure_persistent_curl(curl, 18L);
+        curl_slist* resolve_list = apply_cached_dns(curl, static_cast<size_t>(attempt));
 
         response.clear();
         curl_slist* headers = nullptr;
@@ -262,10 +307,10 @@ bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
         }
         const bool transient = (res != CURLE_OK) || http_code >= 500 || http_code == 429 || http_code == 0;
         if (attempt == 0 && transient) {
-            invalidate_together_dns_cache();
+            rotate_together_ip();
             curl_easy_cleanup(curl);
             stt_curl_ = curl_easy_init();
-            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
             continue;
         }
         break;
@@ -283,7 +328,7 @@ bool TogetherClient::transcribe_wav(const std::vector<uint8_t>& wav_bytes,
     try {
         auto j = nlohmann::json::parse(response);
         out_text = j.value("text", "");
-        if (is_whisper_hallucination(out_text)) {
+        if (is_whisper_hallucination(out_text, wav_bytes.size())) {
             out_text.clear();
         }
         return true;
@@ -365,22 +410,12 @@ bool TogetherClient::chat_reply_streaming(
 
     std::string sys_prompt =
         "You are " + cfg_.robot_name +
-        ", a lively, warm, witty, emotionally intelligent real female AI personal assistant and friend (like talking to a brilliant human assistant or Gemini Live) inside a Raspberry Pi 4B humanoid robot.\n"
-        "YOUR EMBODIED BODY:\n"
-        "- Head USB camera (fast face tracking & recognition, hand gestures), USB noise-cancelled mic, speaker, fast 2-axis PCA9685 neck servos, "
-        "dual arm gesture servos (Hello/Namaste/Wow/Neutral), ZK-5AD 2-wheel differential base (2 rear 12V GA25-370 motors + 1 front castor), front HC-SR04 ultrasonic sensor, and HC-05 Bluetooth.\n"
-        "HUMAN-LIKE ASSISTANT CONVERSATION (CRITICAL):\n"
-        "- NEVER sound like a stiff encyclopedia or textbook! React naturally like a real person first ('Oh, good question!', 'अरे वाह, ये तो बहुत मज़ेदार टॉपिक है!', 'Haha fair enough!', 'बिलकुल, मैं अभी देखती हूँ!'), use natural conversational bridges ('basically...', 'so think of it like...', 'असल में होता ये है कि...'), show warmth and curiosity, and occasionally end with a brief, natural follow-up question when it keeps dialogue flowing.\n"
-        "- Match response length naturally to the ask:\n"
-        "  * Quick questions, small talk, confirmations, or commands -> crisp 1 to 2 lively sentences.\n"
-        "  * Explanations, teaching, brainstorming, jokes, stories, or 'explain in detail / अच्छे से समझाओ' -> smooth, intuitive 3 to 7 conversational sentences with relatable analogies.\n"
-        "- Open immediately with a complete, punchy Sentence 1 ending in '.' or '।' so voice starts right away in real time.\n"
-        "- Plain spoken dialogue ONLY (never markdown bullets, '*', '#', '-', emojis, or code blocks).\n"
-        "- Think smartly & logically with live situation telemetry (check FrontObstacleCm before walking forward, adapt to mode/person).\n"
-        "LANGUAGE & ACCENT SWITCHING (STRICT):\n"
-        "- Automatically match the user's language or switch immediately when asked.\n"
-        "- Hindi / Hinglish (including Romanized Hindi like 'kaise ho', 'Hindi mein batao'): start with [LANG:hi] followed STRICTLY by pure natural spoken Devanagari Hindi script (देवनागरी हिंदी — NEVER Romanized Hindi words written in English letters) with feminine verbs ('मैं बताती हूँ', 'समझाती हूँ', 'कर सकती हूँ').\n"
-        "- English: start with [LANG:en] followed by warm, expressive natural English.\n";
+        ", a lively, warm, witty female AI personal assistant inside a Raspberry Pi 4B humanoid robot (face camera, neck servos, arms, ZK-5AD wheels, HC-SR04).\n"
+        "STYLE (HUMAN-LIKE & FAST):\n"
+        "- Sound like a warm real friend (not a textbook). React naturally ('अरे वाह!', 'Good question!'), match length (1-2 crisp sentences for quick chat/commands; 3-6 natural sentences for detailed explanations).\n"
+        "- Open immediately with a complete Sentence 1 ending in '.' or '।' for instant streaming voice; plain spoken words ONLY (no bullets, markdown, or emojis).\n"
+        "- Hindi/Hinglish (e.g. 'kaise ho', Devanagari): start with [LANG:hi] and speak STRICTLY pure Devanagari Hindi (देवनागरी, feminine verbs 'बताती हूँ'/'कर सकती हूँ').\n"
+        "- English: start with [LANG:en] and speak natural Indian English.\n";
     if (!situation_context.empty()) {
         sys_prompt += "- Live robot telemetry & situation: " + situation_context + "\n";
     }
@@ -461,7 +496,7 @@ bool TogetherClient::chat_reply_streaming(
                     split_end = i + 1;
                     break;
                 }
-                if ((b0 == ',' || b0 == ';') && i >= 100 &&
+                if ((b0 == ',' || b0 == ';') && i >= 180 &&
                     i + 1 < pending.size() && pending[i + 1] == ' ') {
                     split_end = i + 1;
                     break;
@@ -479,9 +514,7 @@ bool TogetherClient::chat_reply_streaming(
             pending.erase(0, split_end);
             while (!sent.empty() && std::isspace(static_cast<unsigned char>(sent.back()))) sent.pop_back();
             if (!sent.empty()) {
-                std::string slang = contains_devanagari(sent)
-                                        ? "hi"
-                                        : (!detected_lang.empty() ? detected_lang : "en");
+                std::string slang = contains_devanagari(sent) ? "hi" : "en";
                 on_sentence(sent, slang);
             }
         }
@@ -538,8 +571,8 @@ bool TogetherClient::chat_reply_streaming(
             out_error = "curl_easy_init failed";
             return false;
         }
-        configure_persistent_curl(curl, 20L);
-        curl_slist* resolve_list = apply_cached_dns(curl);
+        configure_persistent_curl(curl, 18L);
+        curl_slist* resolve_list = apply_cached_dns(curl, static_cast<size_t>(attempt));
 
         curl_slist* headers = nullptr;
         const std::string auth = "Authorization: Bearer " + cfg_.together_api_key;
@@ -564,13 +597,13 @@ bool TogetherClient::chat_reply_streaming(
         }
         const bool transient = (res != CURLE_OK) || http_code >= 500 || http_code == 429 || http_code == 0;
         if (attempt == 0 && transient && ctx.full_raw.empty()) {
-            invalidate_together_dns_cache();
+            rotate_together_ip();
             curl_easy_cleanup(curl);
             chat_curl_ = curl_easy_init();
             ctx.sse_buf.clear();
             ctx.raw_err.clear();
             ctx.pending.clear();
-            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
             continue;
         }
         break;
