@@ -665,11 +665,12 @@ void ConversationManager::speak_blocking(const std::string& text, const std::str
 }
 
 void ConversationManager::worker_loop() {
-    // Pre-warm Together AI HTTP/2 and Edge TTS DNS/TLS session at boot without starving Turn 1
+    // Pre-warm & rank fastest Together AI and Edge TTS endpoints in parallel during startup greeting
     std::thread warmup_thread([this]() {
-        llm_.warmup();
-        tts_.warmup();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        std::thread t_llm([this]() { llm_.warmup(); });
+        std::thread t_tts([this]() { tts_.warmup(); });
+        t_llm.join();
+        t_tts.join();
         auto pre_cache = [&](const std::string& phrase, const std::string& voice) {
             if (!running_.load()) return;
             std::vector<uint8_t> tmp;

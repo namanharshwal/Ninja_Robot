@@ -1,12 +1,11 @@
 #include "ninja_robot/audio/EdgeTTSClient.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <array>
-#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <ctime>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -17,7 +16,6 @@
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 #include <openssl/ssl.h>
-#include <poll.h>
 #include <sstream>
 #include <sys/socket.h>
 #include <thread>
@@ -368,33 +366,87 @@ void EdgeTTSClient::warmup() {
             freeaddrinfo(res);
             dns_cached_at_ = std::chrono::steady_clock::now();
         }
+        if (cached_addrs_.empty()) {
+            for (const char* fb_ip : {"150.171.27.10", "150.171.28.10"}) {
+                sockaddr_in sa{};
+                sa.sin_family = AF_INET;
+                sa.sin_port = htons(443);
+                if (inet_pton(AF_INET, fb_ip, &sa.sin_addr) == 1) {
+                    CachedEndpoint ep;
+                    ep.family = AF_INET;
+                    ep.socktype = SOCK_STREAM;
+                    ep.protocol = IPPROTO_TCP;
+                    ep.addr_len = sizeof(sa);
+                    std::memcpy(ep.addr_buf, &sa, sizeof(sa));
+                    cached_addrs_.push_back(ep);
+                }
+            }
+            dns_cached_at_ = std::chrono::steady_clock::now();
+        }
     }
-    // Pre-warm TLS session ticket so Turn 1 synthesis avoids cold handshake stalls
+    // Probe all endpoints in parallel (full TCP+TLS handshake) and rank fastest-first
     std::vector<CachedEndpoint> addrs;
     {
         std::lock_guard<std::mutex> lk(dns_mu_);
         addrs = cached_addrs_;
     }
     if (!addrs.empty() && ssl_ctx_) {
-        const auto& ep = addrs[0];
-        int sock = socket(ep.family, ep.socktype, ep.protocol);
-        if (sock >= 0) {
-            timeval tv{4, 0};
-            setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-            setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-            if (connect(sock, reinterpret_cast<const sockaddr*>(ep.addr_buf),
-                        static_cast<socklen_t>(ep.addr_len)) == 0) {
-                SSL* ssl = SSL_new(static_cast<SSL_CTX*>(ssl_ctx_));
-                SSL_set_tlsext_host_name(ssl, kEdgeHost);
-                SSL_set_fd(ssl, sock);
-                if (SSL_connect(ssl) > 0) {
-                    std::lock_guard<std::mutex> lk(dns_mu_);
-                    if (ssl_session_) SSL_SESSION_free(static_cast<SSL_SESSION*>(ssl_session_));
-                    ssl_session_ = SSL_get1_session(ssl);
+        struct ProbeRes {
+            CachedEndpoint ep;
+            long long ms = 999999;
+            SSL_SESSION* sess = nullptr;
+            std::string ip;
+        };
+        std::vector<ProbeRes> probes(addrs.size());
+        std::vector<std::thread> workers;
+        for (size_t i = 0; i < addrs.size(); ++i) {
+            probes[i].ep = addrs[i];
+            auto* sa = reinterpret_cast<const sockaddr_in*>(addrs[i].addr_buf);
+            char ipbuf[INET_ADDRSTRLEN]{};
+            inet_ntop(AF_INET, &sa->sin_addr, ipbuf, sizeof(ipbuf));
+            probes[i].ip = ipbuf;
+            workers.emplace_back([&, i]() {
+                const auto& ep = probes[i].ep;
+                int sock = socket(ep.family, ep.socktype, ep.protocol);
+                if (sock < 0) return;
+                timeval tv{3, 0};
+                setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+                int nd = 1;
+                setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &nd, sizeof(nd));
+                const auto t0 = std::chrono::steady_clock::now();
+                if (connect(sock, reinterpret_cast<const sockaddr*>(ep.addr_buf),
+                            static_cast<socklen_t>(ep.addr_len)) == 0) {
+                    SSL* ssl = SSL_new(static_cast<SSL_CTX*>(ssl_ctx_));
+                    SSL_set_tlsext_host_name(ssl, kEdgeHost);
+                    SSL_set_fd(ssl, sock);
+                    if (SSL_connect(ssl) > 0) {
+                        probes[i].ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0).count();
+                        probes[i].sess = SSL_get1_session(ssl);
+                    }
+                    SSL_free(ssl);
                 }
-                SSL_free(ssl);
+                close(sock);
+            });
+        }
+        for (auto& w : workers) w.join();
+        std::sort(probes.begin(), probes.end(),
+                  [](const ProbeRes& a, const ProbeRes& b) { return a.ms < b.ms; });
+        {
+            std::lock_guard<std::mutex> lk(dns_mu_);
+            cached_addrs_.clear();
+            for (auto& p : probes) cached_addrs_.push_back(p.ep);
+            if (!probes.empty() && probes[0].sess) {
+                if (ssl_session_) SSL_SESSION_free(static_cast<SSL_SESSION*>(ssl_session_));
+                ssl_session_ = probes[0].sess;
+                probes[0].sess = nullptr;
+                std::cout << "[EdgeTTS] Ranked fastest TLS endpoint: " << probes[0].ip
+                          << " (" << probes[0].ms << " ms)\n";
             }
-            close(sock);
+        }
+        for (auto& p : probes) {
+            if (p.sess) SSL_SESSION_free(p.sess);
         }
     }
 }
@@ -515,83 +567,32 @@ bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, const std::strin
         return false;
     }
 
-    static std::atomic<size_t> rr_idx{0};
-    const size_t start_i = rr_idx.fetch_add(1) % addrs.size();
-
-    // Happy-Eyeballs parallel non-blocking connect across cached CDN IPs
-    struct PendingSock {
-        int fd = -1;
-        int orig_flags = 0;
-        bool done = false;
-    };
-    std::vector<PendingSock> pending;
+    // Connect to the highest-ranked endpoint (never blind round-robin onto slow IPs);
+    // fall back to alternate cached IPs if primary connect fails.
     int sock = -1;
-
     for (size_t k = 0; k < addrs.size() && sock < 0; ++k) {
-        const auto& ep = addrs[(start_i + k) % addrs.size()];
+        const auto& ep = addrs[k];
         int fd = socket(ep.family, ep.socktype, ep.protocol);
         if (fd < 0) continue;
+        timeval tv{4, 0};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
         int nd = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nd, sizeof(nd));
-        int flags = fcntl(fd, F_GETFL, 0);
-        if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-        int rc = connect(fd, reinterpret_cast<const sockaddr*>(ep.addr_buf),
-                         static_cast<socklen_t>(ep.addr_len));
-        if (rc == 0) {
-            if (flags >= 0) fcntl(fd, F_SETFL, flags);
+        if (connect(fd, reinterpret_cast<const sockaddr*>(ep.addr_buf),
+                    static_cast<socklen_t>(ep.addr_len)) == 0) {
             sock = fd;
             break;
         }
-        if (errno == EINPROGRESS) {
-            pending.push_back({fd, flags, false});
-        } else {
-            close(fd);
-        }
-    }
-
-    if (sock < 0 && !pending.empty()) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(7000);
-        while (sock < 0) {
-            const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
-                deadline - std::chrono::steady_clock::now()).count();
-            if (rem <= 0) break;
-            std::vector<pollfd> pfds;
-            std::vector<size_t> map_idx;
-            for (size_t i = 0; i < pending.size(); ++i) {
-                if (!pending[i].done && pending[i].fd >= 0) {
-                    pfds.push_back({pending[i].fd, POLLOUT, 0});
-                    map_idx.push_back(i);
-                }
-            }
-            if (pfds.empty()) break;
-            int pr = poll(pfds.data(), static_cast<nfds_t>(pfds.size()), static_cast<int>(rem));
-            if (pr <= 0) break;
-            for (size_t j = 0; j < pfds.size(); ++j) {
-                if (pfds[j].revents & (POLLOUT | POLLERR | POLLHUP)) {
-                    auto& ps = pending[map_idx[j]];
-                    int so_err = 0;
-                    socklen_t slen = sizeof(so_err);
-                    if (getsockopt(ps.fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
-                        if (ps.orig_flags >= 0) fcntl(ps.fd, F_SETFL, ps.orig_flags);
-                        sock = ps.fd;
-                        ps.fd = -1;
-                        break;
-                    }
-                    ps.done = true;
-                }
-            }
-        }
-    }
-    for (auto& ps : pending) {
-        if (ps.fd >= 0) close(ps.fd);
-    }
-
-    if (sock >= 0) {
-        timeval tv{7, 0};
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        close(fd);
     }
     if (sock < 0) {
+        {
+            std::lock_guard<std::mutex> lk(dns_mu_);
+            if (cached_addrs_.size() > 1) {
+                std::rotate(cached_addrs_.begin(), cached_addrs_.begin() + 1, cached_addrs_.end());
+            }
+        }
         out_error = "TCP connect failed";
         return false;
     }
@@ -617,6 +618,9 @@ bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, const std::strin
         close(sock);
         {
             std::lock_guard<std::mutex> lk(dns_mu_);
+            if (cached_addrs_.size() > 1) {
+                std::rotate(cached_addrs_.begin(), cached_addrs_.begin() + 1, cached_addrs_.end());
+            }
             if (ssl_session_) {
                 SSL_SESSION_free(static_cast<SSL_SESSION*>(ssl_session_));
                 ssl_session_ = nullptr;
@@ -624,6 +628,11 @@ bool EdgeTTSClient::fetch_from_edge_ws(const std::string& text, const std::strin
         }
         out_error = "TLS handshake failed";
         return false;
+    }
+    {
+        timeval tv{7, 0};
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     }
     {
         std::lock_guard<std::mutex> lk(dns_mu_);

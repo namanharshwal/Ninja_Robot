@@ -25,14 +25,64 @@ size_t write_cb(void* contents, size_t size, size_t nmemb, void* userp) {
 std::mutex g_dns_cache_mu;
 std::vector<std::string> g_together_ips;
 std::chrono::steady_clock::time_point g_together_dns_at;
-std::atomic<size_t> g_together_rr{0};
+
+void rank_together_ips_parallel(std::vector<std::string>& ips) {
+    if (ips.size() <= 1) return;
+    struct Probe {
+        std::string ip;
+        long long ms = 999999;
+    };
+    std::vector<Probe> probes(ips.size());
+    std::vector<std::thread> workers;
+    workers.reserve(ips.size());
+    for (size_t i = 0; i < ips.size(); ++i) {
+        probes[i].ip = ips[i];
+        workers.emplace_back([&, i]() {
+            CURL* c = curl_easy_init();
+            if (!c) return;
+            const std::string entry = "api.together.xyz:443:" + probes[i].ip;
+            curl_slist* rlist = curl_slist_append(nullptr, entry.c_str());
+            std::string discard;
+            curl_easy_setopt(c, CURLOPT_URL, "https://api.together.xyz/v1/models");
+            curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
+            curl_easy_setopt(c, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+            curl_easy_setopt(c, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+            curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+            curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 2500L);
+            curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, 2800L);
+            curl_easy_setopt(c, CURLOPT_RESOLVE, rlist);
+            curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, write_cb);
+            curl_easy_setopt(c, CURLOPT_WRITEDATA, &discard);
+            const auto t0 = std::chrono::steady_clock::now();
+            if (curl_easy_perform(c) == CURLE_OK) {
+                probes[i].ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - t0).count();
+            }
+            curl_slist_free_all(rlist);
+            curl_easy_cleanup(c);
+        });
+    }
+    for (auto& w : workers) w.join();
+    std::sort(probes.begin(), probes.end(),
+              [](const Probe& a, const Probe& b) { return a.ms < b.ms; });
+    ips.clear();
+    for (const auto& p : probes) {
+        ips.push_back(p.ip);
+    }
+    if (!probes.empty() && probes[0].ms < 999999) {
+        std::cout << "[TogetherAI] Ranked fastest endpoint: " << probes[0].ip
+                  << " (" << probes[0].ms << " ms)\n";
+    }
+}
 
 std::vector<std::string> get_cached_together_ipv4s(bool force_refresh = false) {
-    std::lock_guard<std::mutex> lk(g_dns_cache_mu);
-    const auto now = std::chrono::steady_clock::now();
-    if (!force_refresh && !g_together_ips.empty() &&
-        std::chrono::duration_cast<std::chrono::seconds>(now - g_together_dns_at).count() < 1800) {
-        return g_together_ips;
+    {
+        std::lock_guard<std::mutex> lk(g_dns_cache_mu);
+        const auto now = std::chrono::steady_clock::now();
+        if (!force_refresh && !g_together_ips.empty() &&
+            std::chrono::duration_cast<std::chrono::seconds>(now - g_together_dns_at).count() < 1800) {
+            return g_together_ips;
+        }
     }
     addrinfo hints{};
     hints.ai_family = AF_INET;
@@ -51,20 +101,21 @@ std::vector<std::string> get_cached_together_ipv4s(bool force_refresh = false) {
         }
         freeaddrinfo(res);
     }
-    if (!resolved.empty()) {
-        g_together_ips = std::move(resolved);
-        g_together_dns_at = now;
-    } else if (g_together_ips.empty()) {
-        // Resilient Anycast fallback if hotspot temporarily drops UDP DNS
-        g_together_ips = {"104.18.43.158", "172.64.144.98"};
+    if (resolved.empty()) {
+        resolved = {"104.18.43.158", "172.64.144.98"};
     }
+    rank_together_ips_parallel(resolved);
+
+    std::lock_guard<std::mutex> lk(g_dns_cache_mu);
+    g_together_ips = std::move(resolved);
+    g_together_dns_at = std::chrono::steady_clock::now();
     return g_together_ips;
 }
 
 curl_slist* apply_cached_dns(CURL* curl, size_t attempt_offset = 0) {
     const auto ips = get_cached_together_ipv4s(false);
     if (ips.empty()) return nullptr;
-    const size_t idx = (g_together_rr.load() + attempt_offset) % ips.size();
+    const size_t idx = attempt_offset % ips.size();
     const std::string entry = "api.together.xyz:443:" + ips[idx];
     curl_slist* resolve_list = curl_slist_append(nullptr, entry.c_str());
     if (resolve_list) {
@@ -74,7 +125,10 @@ curl_slist* apply_cached_dns(CURL* curl, size_t attempt_offset = 0) {
 }
 
 void rotate_together_ip() {
-    g_together_rr.fetch_add(1);
+    std::lock_guard<std::mutex> lk(g_dns_cache_mu);
+    if (g_together_ips.size() > 1) {
+        std::rotate(g_together_ips.begin(), g_together_ips.begin() + 1, g_together_ips.end());
+    }
 }
 
 bool is_whisper_hallucination(const std::string& text, size_t wav_bytes_len) {
