@@ -8,7 +8,7 @@ Type=simple
 User=roboroid
 WorkingDirectory=/home/roboroid/Ninja_Robot
 Environment=XDG_RUNTIME_DIR=/run/user/1000
-Environment=WAYLAND_DISPLAY=wayland-0
+Environment=DISPLAY=:0
 ExecStart=/home/roboroid/Ninja_Robot/build/ninja_robot --root /home/roboroid/Ninja_Robot
 Restart=on-failure
 RestartSec=3

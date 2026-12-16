@@ -53,7 +53,7 @@ bash scripts/test_hardware.sh
 ./build/ninja_robot --root /home/roboroid/Ninja_Robot
 ```
 
-*(Note: If Tailscale VPN is enabled on the Pi, run `sudo tailscale set --accept-dns=false` so MagicDNS does not delay Together AI or Edge TTS lookups.)*
+*(Note: If using Tailscale VPN, run `sudo tailscale set --accept-dns=false` so MagicDNS does not delay Together AI / Edge TTS lookups. If viewing the Pi desktop remotely via NoMachine over Tailscale, use the X11 desktop session `sudo raspi-config nonint do_wayland W1` with `EnableEGLCapture 0` in `/usr/NX/etc/node.cfg`.)*
 
 ---
 
